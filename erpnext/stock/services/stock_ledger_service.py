@@ -203,7 +203,7 @@ class StockLedgerService:
 
 	def make_sl_entries(self, sl_entries, allow_negative_stock=False, via_landed_cost_voucher=False):
 		from erpnext.stock.serial_batch_bundle import update_batch_qty
-		from erpnext.stock.services.serial_batch_bundle_service import SerialBatchBundleService
+		from erpnext.stock.services.serial_batch_validation_service import SerialBatchValidationService
 		from erpnext.stock.stock_ledger import make_sl_entries
 
 		make_sl_entries(sl_entries, allow_negative_stock, via_landed_cost_voucher)
@@ -214,10 +214,11 @@ class StockLedgerService:
 			via_landed_cost_voucher=via_landed_cost_voucher,
 		)
 
-		SerialBatchBundleService(self.doc).validate_reserved_batches()
+		SerialBatchValidationService(self.doc).validate_reserved_batches()
 
 	def repost_future_sle_and_gle(self, force=False, via_landed_cost_voucher=False):
 		from erpnext.controllers.stock_controller import (
+			create_accounting_repost_entry,
 			create_item_wise_repost_entries,
 			create_repost_item_valuation_entry,
 			future_sle_exists,
@@ -232,19 +233,28 @@ class StockLedgerService:
 				"voucher_no": self.doc.name,
 				"company": self.doc.company,
 				"via_landed_cost_voucher": via_landed_cost_voucher,
+				"skip_unchanged_entries": 1,
 			}
 		)
 
 		if self.doc.docstatus == 2:
+			# nothing to repost when the cancelled voucher never touched the stock ledger
+			if not frappe.db.exists(
+				"Stock Ledger Entry", {"voucher_type": self.doc.doctype, "voucher_no": self.doc.name}
+			):
+				return
 			force = True
 
 		if force or future_sle_exists(args, for_update=True) or repost_required_for_queue(self.doc):
 			item_based_reposting = frappe.get_single_value("Stock Reposting Settings", "item_based_reposting")
 			if item_based_reposting:
-				create_item_wise_repost_entries(
+				repost_entries = create_item_wise_repost_entries(
 					voucher_type=self.doc.doctype,
 					voucher_no=self.doc.name,
 					via_landed_cost_voucher=via_landed_cost_voucher,
+					skip_unchanged_entries=True,
 				)
+				if force and not repost_entries and self.doc.docstatus == 1:
+					create_accounting_repost_entry(self.doc.doctype, self.doc.name)
 			else:
 				create_repost_item_valuation_entry(args)

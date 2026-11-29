@@ -10,6 +10,7 @@ from frappe.model.naming import make_autoname
 from frappe.query_builder.functions import Coalesce
 from frappe.utils import cint, cstr, escape_html, getdate, nowdate, safe_json_loads
 
+from erpnext import require_permission
 from erpnext.controllers.stock_controller import StockController
 from erpnext.stock.serial_batch_identity import SerialBatchIdentity
 
@@ -24,6 +25,17 @@ class SerialNoCannotCannotChangeError(ValidationError):
 
 class SerialNoWarehouseError(ValidationError):
 	pass
+
+
+STOCK_MANAGED_FIELDS = (
+	"item_code",
+	"warehouse",
+	"batch_no",
+	"status",
+	"company",
+	"customer",
+	"purchase_rate",
+)
 
 
 class SerialNo(StockController):
@@ -85,12 +97,15 @@ class SerialNo(StockController):
 		self.validate_warehouse()
 
 	def validate_warehouse(self):
-		if not self.get("__islocal"):
-			item_code, warehouse = frappe.db.get_value("Serial No", self.name, ["item_code", "warehouse"])
-			if not self.via_stock_ledger and item_code != self.item_code:
-				frappe.throw(_("Item Code cannot be changed for Serial No."), SerialNoCannotCannotChangeError)
-			if not self.via_stock_ledger and warehouse != self.warehouse:
-				frappe.throw(_("Warehouse cannot be changed for Serial No."), SerialNoCannotCannotChangeError)
+		if self.get("__islocal") or self.via_stock_ledger:
+			return
+
+		for fieldname in STOCK_MANAGED_FIELDS:
+			if self.has_value_changed(fieldname):
+				frappe.throw(
+					_("{0} cannot be changed for Serial No.").format(_(self.meta.get_label(fieldname))),
+					SerialNoCannotCannotChangeError,
+				)
 
 	def set_maintenance_status(self):
 		if not self.warranty_expiry_date and not self.amc_expiry_date:
@@ -122,19 +137,19 @@ class SerialNo(StockController):
 				)
 
 
-def get_available_serial_nos(serial_no_series, qty, item_code) -> list[str]:
+def get_available_serial_nos(serial_no_series, qty, item_code, doc=None) -> list[str]:
 	serial_nos = []
 	for _i in range(cint(qty)):
-		serial_nos.append(get_new_serial_number(serial_no_series, item_code))
+		serial_nos.append(get_new_serial_number(serial_no_series, item_code, doc))
 
 	return serial_nos
 
 
-def get_new_serial_number(series, item_code):
-	sr_no = make_autoname(series, "Serial No")
+def get_new_serial_number(series, item_code, doc=None):
+	sr_no = make_autoname(series, "Serial No", doc)
 	identity = SerialBatchIdentity("Serial No")
 	while identity.get_records(item_code, [sr_no], ["name"]):
-		sr_no = make_autoname(series, "Serial No")
+		sr_no = make_autoname(series, "Serial No", doc)
 	return sr_no
 
 
@@ -198,6 +213,7 @@ def auto_fetch_serial_number(
 	as_numbers: bool = False,
 ) -> list[str]:
 	frappe.has_permission("Item", "select", doc=item_code, throw=True)
+	require_permission("Warehouse", warehouse, "select")
 	filters = frappe._dict({"item_code": item_code, "warehouse": warehouse})
 
 	if exclude_sr_nos is None:
@@ -218,7 +234,7 @@ def auto_fetch_serial_number(
 
 	serial_numbers = []
 	if for_doctype == "POS Invoice":
-		from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
+		from erpnext.stock.serial_batch_bundle.availability.reservations import (
 			get_reserved_serial_nos_for_pos,
 		)
 
@@ -234,12 +250,12 @@ def auto_fetch_serial_number(
 
 @frappe.whitelist()
 def get_pos_reserved_serial_nos(filters: str | dict):
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-		get_reserved_serial_nos_for_pos,
-	)
+	from erpnext.stock.serial_batch_bundle.availability.reservations import get_reserved_serial_nos_for_pos
 
 	filters = frappe._dict(frappe.parse_json(filters))
+	frappe.has_permission("POS Invoice", "read", throw=True)
 	frappe.has_permission("Item", "select", doc=filters.item_code, throw=True)
+	require_permission("Warehouse", filters.warehouse, "select")
 	serial_ids = get_reserved_serial_nos_for_pos(frappe._dict(item_code=filters.item_code))
 	if not serial_ids:
 		return []
@@ -286,9 +302,7 @@ def fetch_serial_numbers(filters, qty, do_not_include=None):
 
 
 def get_serial_nos_for_outward(kwargs):
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-		get_available_serial_nos,
-	)
+	from erpnext.stock.serial_batch_bundle.availability.serial_nos import get_available_serial_nos
 
 	serial_nos = get_available_serial_nos(kwargs)
 

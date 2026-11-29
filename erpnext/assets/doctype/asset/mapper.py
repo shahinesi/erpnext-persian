@@ -11,8 +11,8 @@ from frappe.utils import cint, cstr, flt, get_link_to_form
 from erpnext import _refuse
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
 from erpnext.assets.doctype.asset.depreciation import (
+	_get_disposal_account_and_cost_center,
 	get_depreciation_accounts,
-	get_disposal_account_and_cost_center,
 )
 from erpnext.assets.doctype.asset_activity.asset_activity import add_asset_activity
 from erpnext.assets.doctype.asset_depreciation_schedule.asset_depreciation_schedule import (
@@ -27,7 +27,7 @@ def make_sales_invoice(asset: str, item_code: str, company: str, sell_qty: int, 
 	si = frappe.new_doc("Sales Invoice")
 	si.company = company
 	si.currency = frappe.get_cached_value("Company", company, "default_currency")
-	disposal_account, depreciation_cost_center = get_disposal_account_and_cost_center(company)
+	disposal_account, depreciation_cost_center = _get_disposal_account_and_cost_center(company)
 	si.append(
 		"items",
 		{
@@ -118,6 +118,7 @@ def create_asset_value_adjustment(
 
 @frappe.whitelist()
 def make_journal_entry(asset_name: str):
+	frappe.has_permission("Asset", "read", asset_name, throw=True)
 	asset = frappe.get_doc("Asset", asset_name)
 	(
 		fixed_asset_account,
@@ -196,7 +197,7 @@ def split_asset(asset_name: str, split_qty: int):
 	existing_asset = frappe.get_doc("Asset", asset_name)
 	split_qty = cint(split_qty)
 
-	validate_split_quantity(existing_asset, split_qty)
+	validate_asset_split(existing_asset, split_qty)
 	remaining_qty = existing_asset.asset_quantity - split_qty
 
 	splitted_asset = create_new_asset_from_split(existing_asset, split_qty)
@@ -205,7 +206,14 @@ def split_asset(asset_name: str, split_qty: int):
 	return splitted_asset
 
 
-def validate_split_quantity(existing_asset, split_qty):
+def validate_asset_split(existing_asset, split_qty):
+	if existing_asset.docstatus != 1 or existing_asset.status in ("Sold", "Scrapped", "Capitalized"):
+		frappe.throw(
+			_("Asset {0} cannot be split, as it is {1}").format(existing_asset.name, existing_asset.status)
+		)
+
+	if split_qty <= 0:
+		frappe.throw(_("Split Quantity must be greater than zero"))
 	if split_qty >= existing_asset.asset_quantity:
 		frappe.throw(_("Split Quantity must be less than Asset Quantity"))
 
@@ -236,19 +244,21 @@ def process_asset_split(existing_asset, split_qty, splitted_asset=None, is_new_a
 
 def set_split_asset_values(asset_doc, scaling_factor, split_qty, existing_asset, is_new_asset):
 	asset_doc.net_purchase_amount = existing_asset.net_purchase_amount * scaling_factor
-	asset_doc.purchase_amount = existing_asset.net_purchase_amount * scaling_factor
+	asset_doc.purchase_amount = asset_doc.net_purchase_amount
 	asset_doc.additional_asset_cost = existing_asset.additional_asset_cost * scaling_factor
 	asset_doc.total_asset_cost = asset_doc.net_purchase_amount + asset_doc.additional_asset_cost
 	asset_doc.opening_accumulated_depreciation = (
 		existing_asset.opening_accumulated_depreciation * scaling_factor
 	)
 	asset_doc.value_after_depreciation = existing_asset.value_after_depreciation * scaling_factor
+	asset_doc.value_adjustment_amount = flt(existing_asset.value_adjustment_amount) * scaling_factor
 	asset_doc.asset_quantity = split_qty
 	asset_doc.split_from = existing_asset.name if is_new_asset else None
 
 	for row in asset_doc.get("finance_books"):
 		row.value_after_depreciation = row.value_after_depreciation * scaling_factor
 		row.expected_value_after_useful_life = row.expected_value_after_useful_life * scaling_factor
+		row.value_adjustment_amount = flt(row.value_adjustment_amount) * scaling_factor
 
 	if not is_new_asset:
 		asset_doc.flags.ignore_validate_update_after_submit = True
@@ -307,6 +317,7 @@ def reschedule_depr_for_updated_asset(existing_asset, new_asset, fb_row, scaling
 
 	update_depreciation_terms(new_depr_schedule_doc, scaling_factor)
 	add_depr_schedule_notes(new_depr_schedule_doc, existing_asset, new_asset, is_new_asset)
+	new_depr_schedule_doc.flags.is_rescheduled = True
 
 	if not is_new_asset:
 		current_depr_schedule_doc.flags.should_not_cancel_depreciation_entries = True
@@ -326,7 +337,7 @@ def create_new_depr_schedule(current_depr_schedule_doc, existing_asset, new_asse
 
 def update_depreciation_terms(new_depr_schedule_doc, scaling_factor):
 	"""Update depreciation terms with scaled amounts."""
-	accumulated_depreciation = 0
+	accumulated_depreciation = flt(new_depr_schedule_doc.opening_accumulated_depreciation)
 	for term in new_depr_schedule_doc.get("depreciation_schedule"):
 		depreciation_amount = flt(
 			term.depreciation_amount * scaling_factor, term.precision("depreciation_amount")

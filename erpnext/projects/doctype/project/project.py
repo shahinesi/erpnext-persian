@@ -7,16 +7,34 @@ from graphlib import TopologicalSorter
 import frappe
 from email_reply_parser import EmailReplyParser
 from frappe import _, qb
+from frappe.email.email_body import get_message_id
 from frappe.model.document import Document
-from frappe.query_builder import Case, Interval
-from frappe.query_builder.functions import Count, CurDate, Date, Locate, Lower, Sum, UnixTimestamp
-from frappe.utils import add_days, flt, get_datetime, get_link_to_form, get_time, nowtime, today
+from frappe.query_builder import Case
+from frappe.query_builder.functions import Count, Date, Locate, Lower, Sum, UnixTimestamp
+from frappe.utils import (
+	add_days,
+	add_years,
+	create_batch,
+	flt,
+	get_datetime,
+	get_link_to_form,
+	get_string_between,
+	get_time,
+	getdate,
+	nowdate,
+	nowtime,
+	today,
+)
+from frappe.utils.html_utils import sanitize_html
 from frappe.utils.user import is_website_user
 from pypika import Order
 
 from erpnext import get_default_company
 from erpnext.controllers.website_list_for_contact import get_customers_suppliers
+from erpnext.projects.doctype.project.costing.queries import CONSUMPTION_VOUCHER_TYPES, ProjectCostQueries
 from erpnext.setup.doctype.holiday_list.holiday_list import is_holiday
+
+PORTAL_LIST_FIELDS = ["name", "project_name", "status", "percent_complete", "_assign", "modified"]
 
 
 class Project(Document):
@@ -135,6 +153,7 @@ class Project(Document):
 				project_tasks.append(task)
 
 			self.dependency_mapping(tmp_task_details, project_tasks)
+			self.reschedule_tasks_moved_by_holidays(tmp_task_details, project_tasks)
 
 	def create_task_from_template(self, task_details):
 		return frappe.get_doc(
@@ -152,6 +171,8 @@ class Project(Document):
 			color=task_details.color,
 			template_task=task_details.name,
 			priority=task_details.priority,
+			expected_time=task_details.expected_time,
+			is_milestone=task_details.is_milestone,
 		).insert()
 
 	def calculate_start_date(self, task_details):
@@ -178,39 +199,20 @@ class Project(Document):
 			self.check_depends_on_value(template_task, project_task, project_tasks)
 			self.check_for_parent_tasks(template_task, project_task, project_tasks)
 
+	def reschedule_tasks_moved_by_holidays(self, template_tasks, project_tasks):
+		"""A holiday can push a task past the start of a task that depends on it."""
+		for template_task, project_task in zip(template_tasks, project_tasks, strict=True):
+			start_date = getdate(add_days(self.expected_start_date, template_task.start))
+			end_date = add_days(start_date, template_task.duration)
+			if (
+				getdate(project_task.exp_start_date) != start_date
+				or getdate(project_task.exp_end_date) != end_date
+			):
+				project_task.reload()
+				project_task.reschedule_dependent_tasks()
+
 	def set_consumed_material_cost(self):
-		parent_doc = frappe.qb.DocType("Stock Entry")
-		child_doc = frappe.qb.DocType("Stock Entry Detail")
-		lcv_doc = frappe.qb.DocType("Landed Cost Taxes and Charges")
-
-		amount = (
-			qb.from_(child_doc)
-			.select(Sum(child_doc.amount))
-			.where(
-				(child_doc.project == self.name)
-				& (child_doc.docstatus == 1)
-				& ((child_doc.t_warehouse.isnull()) | (child_doc.t_warehouse == ""))
-			)
-		).run(as_list=1)
-
-		amount = flt(amount[0][0]) if amount else 0
-
-		additional_costs = (
-			qb.from_(parent_doc)
-			.join(lcv_doc)
-			.on(parent_doc.name == lcv_doc.parent)
-			.select(Sum(lcv_doc.base_amount))
-			.where(
-				(parent_doc.project == self.name)
-				& (parent_doc.docstatus == 1)
-				& (parent_doc.purpose == "Manufacture")
-			)
-		).run(as_list=1)
-
-		additional_cost_amt = flt(additional_costs[0][0]) if additional_costs else 0
-
-		amount += additional_cost_amt
-		self.total_consumed_material_cost = amount
+		self.total_consumed_material_cost = ProjectCostQueries(self.name).material_cost()
 
 	def check_depends_on_value(self, template_task, project_task, project_tasks):
 		if template_task.get("depends_on") and not project_task.get("depends_on"):
@@ -228,9 +230,23 @@ class Project(Document):
 		if template_task.get("parent_task") and not project_task.get("parent_task"):
 			for pt in project_tasks:
 				if pt.template_task == template_task.parent_task:
+					self.extend_group_to_cover(pt, project_task.exp_end_date, project_tasks)
 					project_task.parent_task = pt.name
 					project_task.save()
 					break
+
+	def extend_group_to_cover(self, group, end_date, project_tasks):
+		"""A holiday can push a child task past the end of its group, so the group ends later too."""
+		if not end_date or not group.exp_end_date or getdate(end_date) <= getdate(group.exp_end_date):
+			return
+
+		group.reload()
+		if group.parent_task:
+			parent_group = next(pt for pt in project_tasks if pt.name == group.parent_task)
+			self.extend_group_to_cover(parent_group, end_date, project_tasks)
+
+		group.exp_end_date = end_date
+		group.save()
 
 	def is_row_updated(self, row, existing_task_data, fields):
 		if self.get("__islocal") or not existing_task_data:
@@ -389,53 +405,25 @@ class Project(Document):
 		else:
 			self.per_gross_margin = 0
 
+	def db_set_cost(self, cost_field: str):
+		self.calculate_gross_margin()
+		self.db_set(
+			{
+				cost_field: self.get(cost_field),
+				"gross_margin": self.gross_margin,
+				"per_gross_margin": self.per_gross_margin,
+			},
+			update_modified=False,
+		)
+
 	def update_purchase_costing(self):
-		total_purchase_cost = calculate_total_purchase_cost(self.name)
-		self.total_purchase_cost = total_purchase_cost and total_purchase_cost[0][0] or 0
+		self.total_purchase_cost = ProjectCostQueries(self.name).purchase_cost()
 
 	def update_sales_amount(self):
-		so = frappe.qb.DocType("Sales Order")
-		total_sales_amount = (
-			frappe.qb.from_(so)
-			.select(Sum(so.base_net_total))
-			.where((so.project == self.name) & (so.docstatus == 1))
-			.run()
-		)
-
-		self.total_sales_amount = total_sales_amount and total_sales_amount[0][0] or 0
+		self.total_sales_amount = ProjectCostQueries(self.name).sales_order_amount()
 
 	def update_billed_amount(self):
-		self.total_billed_amount = self.get_billed_amount_from_parent() + self.get_billed_amount_from_child()
-
-	def get_billed_amount_from_parent(self):
-		si = frappe.qb.DocType("Sales Invoice")
-		si_item = frappe.qb.DocType("Sales Invoice Item")
-		total_billed_amount = (
-			frappe.qb.from_(si)
-			.join(si_item)
-			.on(si_item.parent == si.name)
-			.select(Sum(si_item.base_net_amount))
-			.where(
-				si_item.project.isnull()
-				& si.project.isnotnull()
-				& (si.project == self.name)
-				& (si.docstatus == 1)
-			)
-			.run()
-		)
-
-		return total_billed_amount and total_billed_amount[0][0] or 0
-
-	def get_billed_amount_from_child(self):
-		si_item = frappe.qb.DocType("Sales Invoice Item")
-		total_billed_amount = (
-			frappe.qb.from_(si_item)
-			.select(Sum(si_item.base_net_amount))
-			.where((si_item.project == self.name) & (si_item.docstatus == 1))
-			.run()
-		)
-
-		return total_billed_amount and total_billed_amount[0][0] or 0
+		self.total_billed_amount = ProjectCostQueries(self.name).billed_amount()
 
 	def after_rename(self, old_name, new_name, merge=False):
 		if old_name == self.copied_from:
@@ -503,7 +491,7 @@ def get_timeline_data(doctype: str, name: str) -> dict[int, int]:
 		frappe.qb.from_(timesheet_detail)
 		.select(UnixTimestamp(Date(timesheet_detail.from_time)), Count("*"))
 		.where(timesheet_detail.project == name)
-		.where(timesheet_detail.from_time > CurDate() - Interval(years=1))
+		.where(timesheet_detail.from_time > add_years(nowdate(), -1))
 		.where(timesheet_detail.docstatus < 2)
 		.groupby(Date(timesheet_detail.from_time))
 		.run()
@@ -543,11 +531,11 @@ def get_project_list(doctype, txt, filters, limit_start, limit_page_length=20, o
 			else:
 				filters.append([doctype, "name", "like", "%" + txt + "%"])
 
-	# No distinct=True: it never dedupes here (single table, fields="*" carries PK `name`) but makes
+	# No distinct=True: it never dedupes here (single table, the fields carry PK `name`) but makes
 	# frappe drop ORDER BY on Postgres, leaving the portal list unordered there.
 	return frappe.get_list(
 		doctype,
-		fields="*",
+		fields=PORTAL_LIST_FIELDS,
 		filters=filters,
 		or_filters=or_filters,
 		limit_start=limit_start,
@@ -653,7 +641,7 @@ def daily_reminder():
 	projects = get_projects_for_collect_progress("Daily", fields)
 
 	for project in projects:
-		if allow_to_make_project_update(project.name, project.daily_time_to_send):
+		if get_due_project_updates(project.name, project.daily_time_to_send):
 			send_project_update_email_to_users(project.name)
 
 
@@ -661,7 +649,7 @@ def twice_daily_reminder():
 	projects = get_projects_for_collect_progress("Twice Daily", ["first_email", "second_email"])
 
 	for project in projects:
-		if allow_to_make_project_update(project.name, project.first_email, project.second_email):
+		for _due in range(get_due_project_updates(project.name, project.first_email, project.second_email)):
 			send_project_update_email_to_users(project.name)
 
 
@@ -674,15 +662,15 @@ def weekly_reminder():
 		if current_day != project.day_to_send:
 			continue
 
-		if allow_to_make_project_update(project.name, project.weekly_time_to_send):
+		if get_due_project_updates(project.name, project.weekly_time_to_send):
 			send_project_update_email_to_users(project.name)
 
 
-def allow_to_make_project_update(project, *times):
-	"""Whether fewer updates were made today than there are send times already passed."""
+def get_due_project_updates(project: str, *times) -> int:
+	"""Send times already passed today that have no Project Update yet."""
 	now = get_time(nowtime())
 	times_passed = sum(now >= get_time(time) for time in times)
-	return frappe.db.count("Project Update", {"project": project, "date": today()}) < times_passed
+	return max(times_passed - frappe.db.count("Project Update", {"project": project, "date": today()}), 0)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -771,13 +759,38 @@ def send_project_update_email_to_users(project):
 		"Email Account", dict(enable_incoming=1, default_incoming=1), "email_id"
 	)
 
+	for recipient in get_users_email(doc):
+		send_project_update_copy(doc, project_update, recipient, incoming_email_account)
+
+
+def send_project_update_copy(
+	project: Document, project_update: Document, recipient: str, reply_to: str | None
+):
+	# Not linked to the Project Update, so its name stays off the timeline
+	# (Frappe also matches In-Reply-To by Communication name).
+	communication = frappe.get_doc(
+		{
+			"doctype": "Communication",
+			"communication_type": "Communication",
+			"communication_medium": "Email",
+			"sent_or_received": "Sent",
+			"subject": project.subject,
+			"content": project.message,
+			"recipients": recipient,
+			"message_id": get_string_between("<", get_message_id(), ">"),
+		}
+	).insert(ignore_permissions=True)
+	frappe.db.delete("Communication Link", {"parent": communication.name})
+
 	frappe.sendmail(
-		recipients=get_users_email(doc),
-		message=doc.message,
-		subject=doc.subject,
+		recipients=[recipient],
+		message=project.message,
+		subject=project.subject,
 		reference_doctype=project_update.doctype,
 		reference_name=project_update.name,
-		reply_to=incoming_email_account,
+		reply_to=reply_to,
+		message_id=communication.message_id,
+		communication=communication.name,
 	)
 
 
@@ -794,7 +807,7 @@ def collect_project_status():
 def get_uncollected_replies(project_update):
 	collected = Counter((row.user, row.project_status) for row in project_update.users)
 	new_replies = []
-	for reply in get_project_update_replies(project_update.name):
+	for reply in get_project_update_replies(project_update):
 		key = (reply["user"], reply["project_status"])
 		if collected[key]:
 			collected[key] -= 1
@@ -803,25 +816,32 @@ def get_uncollected_replies(project_update):
 	return new_replies
 
 
-def get_project_update_replies(project_update):
+def get_project_update_replies(project_update: Document) -> list[dict]:
 	replies = frappe.get_all(
 		"Communication",
-		fields=["content", "text_content", "sender"],
+		fields=["in_reply_to", "sender", "content", "text_content"],
 		filters=dict(
 			reference_doctype="Project Update",
-			reference_name=project_update,
+			reference_name=project_update.name,
 			communication_type="Communication",
 			sent_or_received="Received",
 		),
 		order_by="creation asc",
 	)
+	sent_copies = get_sent_copies(project_update.name)
+	project_users = set(
+		frappe.get_all(
+			"Project User", filters={"parent": project_update.project, "parenttype": "Project"}, pluck="user"
+		)
+	)
 
 	users = []
 	for d in replies:
-		user_data = frappe.db.get_value(
-			"User", {"email": d.sender}, ["full_name", "user_image", "name"], as_dict=True
+		author = get_reply_author(d, sent_copies)
+		user_data = author and frappe.db.get_value(
+			"User", {"email": author}, ["full_name", "user_image", "name"], as_dict=True
 		)
-		if not user_data:
+		if not user_data or user_data.name not in project_users:
 			continue
 
 		users.append(
@@ -829,12 +849,48 @@ def get_project_update_replies(project_update):
 				"user": user_data.name,
 				"full_name": user_data.full_name,
 				"image": user_data.user_image,
-				"project_status": frappe.utils.md_to_html(
-					EmailReplyParser.parse_reply(d.text_content) or d.content
+				"project_status": sanitize_html(
+					frappe.utils.md_to_html(EmailReplyParser.parse_reply(d.text_content) or d.content),
+					linkify=True,
 				),
 			}
 		)
 	return users
+
+
+def get_sent_copies(project_update: str) -> dict[str, str]:
+	"""Map each copy's Communication name to its recipient."""
+	copies = frappe.get_all(
+		"Email Queue",
+		filters={
+			"reference_doctype": "Project Update",
+			"reference_name": project_update,
+			"communication": ["is", "set"],
+		},
+		pluck="communication",
+	)
+	if not copies:
+		return {}
+	# Emails sent from the form are queued too, but they are linked; copies are not.
+	return dict(
+		frappe.get_all(
+			"Communication",
+			filters={"name": ["in", copies], "reference_doctype": ["is", "not set"]},
+			fields=["name", "recipients"],
+			as_list=True,
+		)
+	)
+
+
+def get_reply_author(reply: dict, sent_copies: dict) -> str | None:
+	"""Credit only a direct reply to a copy, from the address the copy was sent to."""
+	if not sent_copies:
+		return reply.sender  # update sent before per-user copies (upgrade day only)
+
+	recipient = sent_copies.get(reply.in_reply_to)
+	if recipient and recipient.lower() == (reply.sender or "").lower():
+		return recipient
+	return None
 
 
 def send_project_status_email_to_users():
@@ -872,15 +928,87 @@ def update_project_sales_billing():
 
 
 @frappe.whitelist()
-def create_kanban_board_if_not_exists(project: str):
+def create_kanban_board_if_not_exists(project: str) -> str:
 	from frappe.desk.doctype.kanban_board.kanban_board import quick_kanban_board
+	from frappe.model.naming import append_number_if_name_exists
 
 	project = frappe.get_doc("Project", project)
 	project.check_permission("read")
-	if not frappe.db.exists("Kanban Board", project.project_name):
-		quick_kanban_board("Task", project.project_name, "status", project.name)
 
-	return True
+	if board := get_project_kanban_board(project.name):
+		return board
+
+	board_name = append_number_if_name_exists("Kanban Board", project.project_name)
+	return quick_kanban_board("Task", board_name, "status", project.name).name
+
+
+def get_project_kanban_board(project: str) -> str | None:
+	for board in frappe.get_list(
+		"Kanban Board", filters={"reference_doctype": "Task"}, fields=["name", "filters"]
+	):
+		filters = frappe.parse_json(board.filters or "[]")
+		if any(isinstance(f, list) and f[1:4] == ["project", "=", project] for f in filters):
+			return board.name
+
+
+@frappe.whitelist()
+def get_project_tasks(
+	project: str,
+	sort_by: str = "creation",
+	sort_order: str = "asc",
+	start: int = 0,
+	page_length: int = 50,
+	txt: str | None = None,
+) -> list[dict]:
+	"""One page of a project's tasks the user can read, for the Project form's Tasks tab.
+
+	`sort_by` can be any Task field the user may read. A Select field is ordered by its options (so
+	Priority runs Low to Urgent and Status follows the workflow) rather than alphabetically. Empty
+	values come last either way, and ties keep the order tasks were created in.
+	"""
+	if not frappe.has_permission("Project", "read", doc=project):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	sortable = set(frappe.model.get_permitted_fields("Task")) - set(frappe.model.optional_fields)
+	if sort_by not in sortable or sort_order not in ("asc", "desc"):
+		frappe.throw(_("Tasks cannot be sorted by {0} {1}").format(sort_by, sort_order))
+
+	Task = frappe.qb.DocType("Task")
+	df = frappe.get_meta("Task").get_field(sort_by)
+	sort_field = Task[sort_by]
+	is_empty = sort_field.isnull()
+	if df and df.fieldtype not in (*frappe.model.numeric_fieldtypes, *frappe.model.datetime_fields):
+		is_empty = is_empty | (sort_field == "")
+	if df and df.fieldtype == "Select" and df.options:
+		rank = Case()
+		for position, option in enumerate(df.options.split("\n")):
+			rank = rank.when(Task[sort_by] == option, position)
+		sort_field = rank
+
+	query = (
+		frappe.qb.get_query(
+			"Task",
+			fields=[
+				"name",
+				"subject",
+				"status",
+				"priority",
+				"_assign",
+				"exp_start_date",
+				"exp_end_date",
+				"progress",
+			],
+			filters={"project": project},
+			ignore_permissions=False,
+		)
+		.orderby(Case().when(is_empty, 1).else_(0))
+		.orderby(sort_field, order=Order.desc if sort_order == "desc" else Order.asc)
+		.orderby(Task.creation)
+		.limit(page_length)
+		.offset(start)
+	)
+	if txt:
+		query = query.where(Task.subject.like(f"%{txt}%") | Task.name.like(f"%{txt}%"))
+	return query.run(as_dict=True)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -897,6 +1025,7 @@ def set_project_status(project: str, status: str):
 	for task_name in get_tasks_in_dependency_order(project.name, status):
 		task = frappe.get_doc("Task", task_name)
 		task.status = status
+		task.flags.ignore_reschedule = True
 		task.save(ignore_permissions=True)
 
 	project.status = status
@@ -934,22 +1063,43 @@ def get_users_email(doc):
 	return [d.email for d in doc.users if frappe.db.get_value("User", d.user, "enabled")]
 
 
-def calculate_total_purchase_cost(project: str | None = None):
-	if project:
-		pitem = qb.DocType("Purchase Invoice Item")
-		total_purchase_cost = (
-			qb.from_(pitem)
-			.select(Sum(pitem.base_net_amount))
-			.where((pitem.project == project) & (pitem.docstatus == 1))
-			.run(as_list=True)
+def update_purchase_cost(projects: set[str]):
+	for name in projects:
+		project = frappe.get_doc("Project", name, for_update=True)
+		project.update_purchase_costing()
+		project.db_set_cost("total_purchase_cost")
+
+
+def update_consumed_material_cost(projects: set[str]):
+	for name in projects:
+		project = frappe.get_doc("Project", name, for_update=True)
+		project.set_consumed_material_cost()
+		project.db_set_cost("total_consumed_material_cost")
+
+
+def update_consumed_material_cost_for_vouchers(vouchers: list[tuple[str, str]]):
+	sle = qb.DocType("Stock Ledger Entry")
+	projects = set()
+	for voucher_nos in create_batch([voucher_no for _voucher_type, voucher_no in vouchers], 1000):
+		projects.update(
+			qb.from_(sle)
+			.select(sle.project)
+			.distinct()
+			.where(
+				sle.voucher_no.isin(voucher_nos)
+				& sle.voucher_type.isin(CONSUMPTION_VOUCHER_TYPES)
+				& sle.project.isnotnull()
+				& (sle.project != "")
+			)
+			.run(pluck=True)
 		)
-		return total_purchase_cost
-	return None
+	update_consumed_material_cost(projects)
 
 
 @frappe.whitelist()
 def update_costing_and_billing(project: str | None = None):
 	project = frappe.get_doc("Project", project)
 	project.check_permission("write")
+	project.set_consumed_material_cost()
 	project.update_costing()
 	project.db_update()

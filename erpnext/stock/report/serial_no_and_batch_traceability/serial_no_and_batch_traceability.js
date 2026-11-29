@@ -11,7 +11,7 @@ frappe.query_reports["Serial No and Batch Traceability"] = {
 			fieldtype: "Link",
 			get_query: () => {
 				return {
-					query: "erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.item_query",
+					query: "erpnext.stock.doctype.serial_and_batch_bundle.api.item_query",
 				};
 			},
 		},
@@ -30,7 +30,7 @@ frappe.query_reports["Serial No and Batch Traceability"] = {
 					filters.item = ["in", item_code];
 				}
 
-				return frappe.db.get_link_options("Batch", txt, filters);
+				return erpnext.utils.get_link_options("Batch", txt, filters);
 			},
 		},
 		{
@@ -46,7 +46,7 @@ frappe.query_reports["Serial No and Batch Traceability"] = {
 					filters.item_code = ["in", item_code];
 				}
 
-				return frappe.db.get_link_options("Serial No", txt, filters);
+				return erpnext.utils.get_link_options("Serial No", txt, filters);
 			},
 		},
 		{

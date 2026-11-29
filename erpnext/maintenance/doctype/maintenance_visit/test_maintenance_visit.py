@@ -12,6 +12,7 @@ from erpnext.maintenance.doctype.maintenance_schedule.test_maintenance_schedule 
 	make_maintenance_schedule,
 	make_serial_item_with_serial,
 )
+from erpnext.maintenance.doctype.maintenance_visit.maintenance_visit import get_user_of_sales_person
 from erpnext.tests.utils import ERPNextTestSuite
 
 
@@ -131,7 +132,7 @@ class TestMaintenanceVisit(ERPNextTestSuite):
 		claim.reload()
 		self.assertEqual(claim.status, "Work In Progress")
 		# Resolution data is back-filled from the prior partial visit found by query (A).
-		self.assertEqual(claim.resolved_by, self.sales_person.name)
+		self.assertEqual(claim.resolved_by, get_user_of_sales_person(self.sales_person.name))
 		self.assertEqual(claim.resolution_details, prior.purposes[0].work_done)
 		self.assertEqual(getdate(claim.resolution_date), getdate(prior.mntc_date))
 
@@ -188,6 +189,32 @@ class TestMaintenanceVisit(ERPNextTestSuite):
 			customer="_Test Customer 1",
 		)
 
+	def test_visit_company_must_match_schedule(self):
+		schedule = make_maintenance_schedule()
+		schedule.submit()
+
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"does not match the company",
+			self.make_schedule_visit,
+			schedule,
+			schedule.schedules[0].name,
+			company="_Test Company 1",
+		)
+
+	def test_visit_warranty_claim_must_match_customer_and_company(self):
+		claim = self.make_warranty_claim()
+		for field, value in (("customer", "_Test Customer 1"), ("company", "_Test Company 1")):
+			frappe.db.set_value("Warranty Claim", claim.name, field, value)
+			self.assertRaisesRegex(
+				frappe.ValidationError, "do not belong to", self.make_visit, claim, "Fully Completed"
+			)
+			frappe.db.set_value("Warranty Claim", claim.name, field, claim.get(field))
+
+		self.assertEqual(frappe.db.get_value("Warranty Claim", claim.name, "status"), "Open")
+		self.make_visit(claim, "Fully Completed")
+		self.assertEqual(frappe.db.get_value("Warranty Claim", claim.name, "status"), "Closed")
+
 	def test_visit_rows_must_belong_to_its_submitted_schedule(self):
 		schedule = make_maintenance_schedule()
 		schedule.submit()
@@ -205,6 +232,26 @@ class TestMaintenanceVisit(ERPNextTestSuite):
 		visit = self.make_schedule_visit(schedule, schedule.schedules[0].name, submit=False)
 		schedule.cancel()
 		self.assertRaises(frappe.ValidationError, visit.submit)
+
+	def test_purpose_item_must_match_header_schedule_row(self):
+		schedule = make_maintenance_schedule()
+		schedule.submit()
+		row = schedule.schedules[0].name
+
+		visit = make_visit_from_schedule(schedule.name, s_id=row)
+		visit.maintenance_schedule_detail = row
+		visit.mntc_date = today()
+		visit.completion_status = "Fully Completed"
+		visit.purposes[0].update(
+			{
+				"item_code": "_Test Item 2",
+				"maintenance_schedule_detail": None,
+				"service_person": self.sales_person.name,
+				"work_done": "Serviced",
+			}
+		)
+
+		self.assertRaisesRegex(frappe.ValidationError, "does not match the item", visit.insert)
 
 	def test_schedule_row_keeps_status_of_its_completing_visit(self):
 		schedule = make_maintenance_schedule()
@@ -266,6 +313,36 @@ class TestMaintenanceVisit(ERPNextTestSuite):
 		delivery = deliver_serial_nos(item_code, [serial.serial_no])
 		make_sales_return(delivery.name).submit()
 		self.assertTrue(frappe.db.get_value("Serial No", serial.name, "warehouse"))
+
+		visit = make_maintenance_visit()
+		visit.purposes[0].item_code = item_code
+		visit.purposes[0].serial_no = serial.name
+		visit.save()
+
+		self.assertEqual(visit.purposes[0].serial_no, serial.name)
+
+	def test_visit_allows_returned_serial_delivered_before_bundles(self):
+		from erpnext.stock.doctype.delivery_note.mapper import make_sales_return
+
+		self.load_test_records("Stock Entry")
+		item_code = "_Test Serial Item"
+		make_serial_item_with_serial(self, item_code)
+		serial = frappe.db.get_value(
+			"Serial No", {"item_code": item_code, "status": "Active"}, ["name", "serial_no"], as_dict=True
+		)
+		delivery = deliver_serial_nos(item_code, [serial.serial_no])
+		make_sales_return(delivery.name).submit()
+
+		ledger_entry = frappe.db.get_value(
+			"Stock Ledger Entry",
+			{"voucher_no": delivery.name, "is_cancelled": 0},
+			["name", "serial_and_batch_bundle"],
+			as_dict=True,
+		)
+		frappe.db.set_value("Stock Ledger Entry", ledger_entry.name, "serial_no", serial.name)
+		frappe.db.set_value(
+			"Serial and Batch Entry", {"parent": ledger_entry.serial_and_batch_bundle}, "is_cancelled", 1
+		)
 
 		visit = make_maintenance_visit()
 		visit.purposes[0].item_code = item_code
