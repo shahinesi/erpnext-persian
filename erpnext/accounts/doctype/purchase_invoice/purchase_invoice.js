@@ -10,8 +10,11 @@ erpnext.buying.setup_buying_controller();
 
 erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.BuyingController {
 	setup(doc) {
+		this.setup_accounting_dimension_triggers();
 		this.setup_posting_date_time_check();
 		super.setup(doc);
+		this.frm.make_methods = { "Payment Entry": () => this.make_payment_entry() };
+		this.frm.can_make_methods = { "Payment Entry": () => this.can_record_payment() };
 
 		// formatter for purchase invoice item
 		if (this.frm.doc.update_stock) {
@@ -39,6 +42,23 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 				},
 			};
 		});
+	}
+
+	can_record_payment() {
+		const doc = this.frm.doc;
+		return (
+			doc.docstatus == 1 &&
+			doc.outstanding_amount != 0 &&
+			!doc.on_hold &&
+			frappe.model.can_create("Payment Entry")
+		);
+	}
+
+	add_record_payment_button() {
+		if (!this.can_record_payment()) return;
+		const label = this.frm.doc.outstanding_amount < 0 ? __("Record Refund") : __("Record Payment");
+		this.frm.add_custom_button(label, () => this.make_payment_entry());
+		this.frm.change_custom_button_type(label, null, "primary");
 	}
 
 	onload() {
@@ -79,6 +99,8 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 		// Show / Hide button
 		this.show_general_ledger();
 		erpnext.accounts.ledger_preview.show_accounting_ledger_preview(this.frm);
+		erpnext.accounts.show_payment_ledger(this.frm);
+		erpnext.accounts.ledger_preview.show_payment_ledger_preview(this.frm);
 
 		if (doc.update_stock == 1) {
 			this.show_stock_ledger();
@@ -115,16 +137,6 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 					__("Create")
 				);
 			}
-		}
-
-		if (
-			doc.docstatus == 1 &&
-			doc.outstanding_amount != 0 &&
-			!doc.on_hold &&
-			frappe.model.can_create("Payment Entry")
-		) {
-			this.frm.add_custom_button(__("Payment"), () => this.make_payment_entry(), __("Create"));
-			this.frm.page.set_inner_btn_group_as_primary(__("Create"));
 		}
 
 		if (!doc.is_return && doc.docstatus == 1 && frappe.model.can_create("Purchase Invoice")) {
@@ -241,7 +253,9 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 			});
 		}
 
-		erpnext.accounts.unreconcile_payment.add_unreconcile_btn(me.frm);
+		Promise.resolve(erpnext.accounts.unreconcile_payment.add_unreconcile_btn(me.frm)).then(() =>
+			this.add_record_payment_button()
+		);
 	}
 
 	unblock_invoice() {
@@ -296,8 +310,7 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 			fields: fields,
 		});
 
-		this.dialog.set_primary_action(__("Save"), function () {
-			const dialog_data = me.dialog.get_values();
+		this.dialog.set_primary_action(__("Save"), function (dialog_data) {
 			me.frm.call(
 				"block_invoice",
 				{
@@ -333,8 +346,8 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 			fields: fields,
 		});
 
-		this.dialog.set_primary_action(__("Save"), function () {
-			me.dialog_data = me.dialog.get_values();
+		this.dialog.set_primary_action(__("Save"), function (values) {
+			me.dialog_data = values;
 			if (me.can_change_release_date(me.dialog_data.release_date)) {
 				me.dialog_data.name = me.frm.doc.name;
 				me.set_release_date(me.dialog_data);
@@ -459,7 +472,13 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 
 	items_add(doc, cdt, cdn) {
 		const row = frappe.get_doc(cdt, cdn);
-		this.frm.script_manager.copy_from_first_row("items", row, ["expense_account", "discount_account"]);
+		const field_copy = ["expense_account", "discount_account", "cost_center"];
+		if (doc.project) {
+			frappe.model.set_value(cdt, cdn, "project", doc.project);
+		} else {
+			field_copy.push("project");
+		}
+		this.frm.script_manager.copy_from_first_row("items", row, field_copy);
 	}
 
 	on_submit() {
@@ -523,7 +542,6 @@ frappe.ui.form.on("Purchase Invoice", {
 
 		frm.custom_make_buttons = {
 			"Purchase Invoice": "Return / Debit Note",
-			"Payment Entry": "Payment",
 		};
 
 		if (frm.doc.update_stock) {

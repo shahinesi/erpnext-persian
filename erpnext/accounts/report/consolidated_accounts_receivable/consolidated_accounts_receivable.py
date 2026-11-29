@@ -29,14 +29,15 @@ class ConsolidatedReceivablePayable(ReceivablePayableReport):
 		self.companies = get_consolidated_companies(self.filters)
 		self.args = args  # the engine's get_data() takes no arguments
 		columns, data, _message, chart, _report_summary, skip_total_row = super().run(args)
+		mixed_currencies = len(row_currencies(data)) > 1
 
-		if (
-			self.filters.get("group_by_party")
-			or self.filters.get("group_by_company")
-			or len(row_currencies(data)) > 1
-		):
+		if self.filters.get("group_by_party") or self.filters.get("group_by_company") or mixed_currencies:
 			# a grand total would double count the subtotals or add unlike currencies
 			skip_total_row = 1
+
+		if mixed_currencies:
+			# the ageing chart would add unlike currencies too
+			chart = None
 
 		return columns, data, None, chart, None, skip_total_row
 
@@ -56,9 +57,11 @@ class ConsolidatedReceivablePayable(ReceivablePayableReport):
 		self.data = []
 		for rows in self.get_grouped_rows(group_by).values():
 			self.data.extend(rows)
-			if subtotal_of and len(row_currencies(rows)) <= 1:
+			if not subtotal_of:
+				continue
+			if len(row_currencies(rows)) <= 1:
 				self.data.append(subtotal_of(rows))
-				self.data.append({})  # blank separator, like the engine's own grouping
+			self.data.append({})  # blank separator, like the engine's own grouping
 
 	def get_grouped_rows(self, group_by):
 		"""Rows of every company, regrouped so those sharing `group_by` sit together."""
@@ -138,8 +141,8 @@ def add_company_columns(columns):
 		dict(
 			label=_("Parent Company"),
 			fieldname="parent_company",
-			fieldtype="Link",
-			options="Company",
+			# not a Link: frappe would hide the rows of users who cannot read the parent
+			fieldtype="Data",
 			width=160,
 		),
 	)

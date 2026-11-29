@@ -22,14 +22,17 @@ erpnext.accounts.PaymentReconciliationController = class PaymentReconciliationCo
 		});
 
 		this.frm.set_query("receivable_payable_account", () => {
-			return {
-				filters: {
-					company: this.frm.doc.company,
-					is_group: 0,
-					account_type: frappe.boot.party_account_types[this.frm.doc.party_type],
-					root_type: this.frm.doc.party_type == "Customer" ? "Asset" : "Liability",
-				},
+			const filters = {
+				company: this.frm.doc.company,
+				is_group: 0,
+				account_type: frappe.boot.party_account_types[this.frm.doc.party_type],
+				root_type: this.frm.doc.party_type == "Customer" ? "Asset" : "Liability",
 			};
+			if (this.frm.doc.party_type === "Employee") {
+				filters.account_type = ["in", ["Receivable", "Payable"]];
+				filters.root_type = ["in", ["Asset", "Liability"]];
+			}
+			return { filters };
 		});
 
 		this.frm.set_query("default_advance_account", () => {
@@ -151,10 +154,10 @@ erpnext.accounts.PaymentReconciliationController = class PaymentReconciliationCo
 		}
 	}
 	set_party_from_route() {
-		const { company, party_type, party } = frappe.route_options || {};
+		const { company, party_type, party, payment_name } = frappe.route_options || {};
 		if (!party) return;
 		frappe.route_options = null;
-		this.frm.set_value({ company, party_type, party }).then(() => {
+		this.frm.set_value({ company, party_type, party, payment_name: payment_name || "" }).then(() => {
 			if (this.frm.doc.receivable_payable_account) this.frm.trigger("get_unreconciled_entries");
 		});
 	}
@@ -375,8 +378,8 @@ erpnext.accounts.PaymentReconciliationController = class PaymentReconciliationCo
 						).bold(),
 					},
 				],
-				primary_action: () => {
-					const args = dialog.get_values()["allocation"];
+				primary_action: (values) => {
+					const args = values.allocation;
 
 					args.forEach((d) => {
 						frappe.model.set_value(

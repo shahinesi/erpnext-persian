@@ -15,7 +15,6 @@ frappe.ui.form.on("Subcontracting Receipt", {
 		frm.custom_make_buttons = {
 			"Purchase Receipt": "Purchase Receipt",
 		};
-		erpnext.accounts.dimensions.setup_dimension_filters(frm, frm.doctype);
 	},
 
 	on_submit(frm) {
@@ -94,13 +93,7 @@ frappe.ui.form.on("Subcontracting Receipt", {
 						});
 					};
 
-					let has_rejected_items = frm.doc.items.filter((item) => {
-						if (item.rejected_qty > 0) {
-							return true;
-						}
-					});
-
-					if (has_rejected_items && has_rejected_items.length > 0) {
+					if (frm.doc.__onload?.has_rejected_qty_to_return) {
 						frappe.prompt(
 							[
 								{
@@ -334,7 +327,11 @@ frappe.ui.form.on("Subcontracting Receipt", {
 	},
 
 	setup_quality_inspection: (frm) => {
-		if (!frm.is_new() && frm.doc.docstatus === 0 && !frm.doc.is_return) {
+		if (
+			!frm.is_new() &&
+			(frm.doc.docstatus === 0 || frm.doc.__onload?.allow_to_make_qc_after_submission) &&
+			!frm.doc.is_return
+		) {
 			let transaction_controller = new erpnext.TransactionController({ frm: frm });
 			transaction_controller.setup_quality_inspection();
 		}
@@ -441,6 +438,11 @@ frappe.ui.form.on("Subcontracting Receipt Item", {
 		const filtered_rows = frm.doc.supplied_items.filter((item) => item.reference_name !== cdn);
 		frm.doc.supplied_items = filtered_rows;
 		frm.refresh_field("supplied_items");
+
+		// secondary rows of the removed finished good row go with it
+		frm.doc.items
+			.filter((item) => item.reference_name === cdn)
+			.forEach((item) => frappe.model.clear_doc(item.doctype, item.name));
 	},
 
 	items_delete(frm) {
