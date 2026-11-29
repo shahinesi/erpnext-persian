@@ -1,0 +1,1543 @@
+diff --git a/.github/workflows/assets.yml b/.github/workflows/assets.yml
+new file mode 100644
+index 0000000000..b043cfa394
+--- /dev/null
++++ b/.github/workflows/assets.yml
+@@ -0,0 +1,32 @@
++name: Pre-build assets
++on:
++  push:
++    branches: [develop, version-15, version-16]
++
++concurrency:
++  group: assets-${{ github.ref }}
++  cancel-in-progress: false
++
++permissions:
++  contents: read
++
++jobs:
++  assets:
++    name: Pre-build assets
++    if: github.repository == 'frappe/erpnext'
++    uses: frappe/pilot/.github/workflows/app-assets.yml@develop
++    permissions:
++      contents: write
++
++  marketplace:
++    name: Open the marketplace release PR
++    needs: assets
++    if: github.ref_name == 'develop' || startsWith(github.event.head_commit.message, 'chore(release):')
++    uses: frappe/marketplace/.github/workflows/publish-release.yml@main
++    with:
++      app: erpnext
++      branch: ${{ github.ref_name }}
++      commit: ${{ github.sha }}
++      channel: ${{ github.ref_name == 'develop' && 'nightly' || 'stable' }}
++    secrets:
++      registry_token: ${{ secrets.MARKETPLACE_PR_TOKEN }}
+diff --git a/.github/workflows/backport.yml b/.github/workflows/backport.yml
+deleted file mode 100644
+index 9c97552385..0000000000
+--- a/.github/workflows/backport.yml
++++ /dev/null
+@@ -1,29 +0,0 @@
+-name: Backport
+-on:
+-  pull_request_target:
+-    types:
+-      - closed
+-      - labeled
+-
+-permissions:
+-  contents: read
+-
+-jobs:
+-  main:
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 60
+-    steps:
+-      - name: Checkout Actions
+-        uses: actions/checkout@v6
+-        with:
+-          repository: "frappe/backport"
+-          path: ./actions
+-          ref: develop
+-      - name: Install Actions
+-        run: npm install --production --prefix ./actions
+-      - name: Run backport
+-        uses: ./actions/backport
+-        with:
+-          token: ${{secrets.RELEASE_TOKEN}}
+-          labelsToAdd: "backport"
+-          title: "{{originalTitle}}"
+diff --git a/.github/workflows/cancel-closed-batch-runs.yml b/.github/workflows/cancel-closed-batch-runs.yml
+new file mode 100644
+index 0000000000..4ffd1a7874
+--- /dev/null
++++ b/.github/workflows/cancel-closed-batch-runs.yml
+@@ -0,0 +1,25 @@
++name: Cancel Closed PR Runs
++
++on:
++  pull_request_target:
++    types: [closed]
++
++permissions:
++  actions: write
++
++jobs:
++  cancel:
++    name: Cancel runs of the closed pull request
++    runs-on: ubuntu-latest
++    steps:
++      - name: Cancel unfinished runs on the head commit
++        run: |
++          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
++            | jq -r --arg ref "$HEAD_REF" --arg repo "$HEAD_REPO" --argjson self "$GITHUB_RUN_ID" \
++              '.workflow_runs[] | select(.status != "completed" and (.event | startswith("pull_request")) and .head_branch == $ref and .head_repository.full_name == $repo and .id != $self) | .id' \
++            | xargs -r -n1 gh run cancel --repo "$GITHUB_REPOSITORY"
++        env:
++          GH_TOKEN: ${{ github.token }}
++          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
++          HEAD_REF: ${{ github.event.pull_request.head.ref }}
++          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+diff --git a/.github/workflows/crowdin-actions-download-translations.yml b/.github/workflows/crowdin-actions-download-translations.yml
+index 11ed4b6f8e..f56e40132c 100644
+--- a/.github/workflows/crowdin-actions-download-translations.yml
++++ b/.github/workflows/crowdin-actions-download-translations.yml
+@@ -29,6 +29,15 @@ jobs:
+           fetch-depth: 0
+           persist-credentials: false
+ 
++      - name: Get Frappe Release Bot token
++        id: app-token
++        uses: actions/create-github-app-token@v3
++        with:
++          client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++          private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++          permission-contents: write
++          permission-pull-requests: write
++
+       - name: Download translations and open PR
+         uses: crowdin/github-action@8f01d54f70f1713ee3f09d82c2bbb2daeac28689 # v2.17.1
+         with:
+@@ -46,6 +55,6 @@ jobs:
+           pull_request_labels: "translation, skip-release-notes"
+           pull_request_reviewers: barredterra
+         env:
+-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+           CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
+           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
+diff --git a/.github/workflows/dependency-audit.yml b/.github/workflows/dependency-audit.yml
+new file mode 100644
+index 0000000000..d0be4bb37c
+--- /dev/null
++++ b/.github/workflows/dependency-audit.yml
+@@ -0,0 +1,62 @@
++name: Dependency Audit
++
++on:
++  schedule:
++    # Every day at 02:00 UTC
++    - cron: '0 2 * * *'
++  workflow_dispatch:
++
++permissions:
++  contents: read
++  issues: write
++
++env:
++  # GitHub users or teams to cc on the issue, separated by spaces, e.g. "@user1 @frappe/team"
++  NOTIFY: "@diptanilsaha"
++
++jobs:
++  pip-audit:
++    name: pip-audit (${{ matrix.branch }})
++    runs-on: ubuntu-latest
++    # One audit per branch at a time, so overlapping runs do not create duplicate issues or reminders
++    concurrency:
++      group: dependency-audit-${{ matrix.branch }}
++      cancel-in-progress: false
++    strategy:
++      fail-fast: false
++      matrix:
++        include:
++          - branch: develop
++            python-version: '3.14'
++          - branch: version-16-hotfix
++            python-version: '3.14'
++          - branch: version-15-hotfix
++            python-version: '3.10'
++
++    steps:
++      # The helper comes from the branch this workflow runs on; the audited branch goes to a subdirectory
++      - uses: actions/checkout@v6
++        with:
++          sparse-checkout: .github/helper
++
++      - uses: actions/checkout@v6
++        with:
++          ref: ${{ matrix.branch }}
++          path: target
++
++      - uses: actions/setup-python@v6
++        with:
++          python-version: ${{ matrix.python-version }}
++
++      - name: Run pip-audit
++        id: audit
++        run: bash ${GITHUB_WORKSPACE}/.github/helper/dependency_audit.sh audit target "$RUNNER_TEMP/report.md"
++
++      - name: Create or update issue
++        if: steps.audit.outputs.vulnerable == 'true'
++        env:
++          GH_TOKEN: ${{ github.token }}
++          GH_REPO: ${{ github.repository }}
++          BRANCH: ${{ matrix.branch }}
++          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
++        run: bash ${GITHUB_WORKSPACE}/.github/helper/dependency_audit.sh report "$RUNNER_TEMP/report.md"
+diff --git a/.github/workflows/docs-checker.yml b/.github/workflows/docs-checker.yml
+index c081b86aa0..255ebc0204 100644
+--- a/.github/workflows/docs-checker.yml
++++ b/.github/workflows/docs-checker.yml
+@@ -8,6 +8,7 @@ permissions:
+ 
+ jobs:
+   build:
++    if: ${{ !(github.event.pull_request.user.login == 'mergify[bot]' && startsWith(github.head_ref, 'mergify/merge-queue/')) }}
+     runs-on: ubuntu-latest
+     timeout-minutes: 10
+ 
+@@ -21,8 +22,4 @@ jobs:
+         uses: actions/checkout@v6
+ 
+       - name: Validate Docs
+-        env:
+-          PR_NUMBER: ${{ github.event.number }}
+-        run: |
+-          pip install requests --quiet
+-          python $GITHUB_WORKSPACE/.github/helper/documentation.py $PR_NUMBER
++        run: python $GITHUB_WORKSPACE/.github/helper/documentation.py
+diff --git a/.github/workflows/generate-pot-file.yml b/.github/workflows/generate-pot-file.yml
+index e9fea1ae24..7bad0b4b3f 100644
+--- a/.github/workflows/generate-pot-file.yml
++++ b/.github/workflows/generate-pot-file.yml
+@@ -35,10 +35,19 @@ jobs:
+           with:
+             node-version: 24
+ 
++        - name: Get Frappe Release Bot token
++          id: app-token
++          uses: actions/create-github-app-token@v3
++          with:
++            client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++            private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++            permission-contents: write
++            permission-pull-requests: write
++
+         - name: Run script to update POT file
+           run: |
+             bash ${GITHUB_WORKSPACE}/.github/helper/update_pot_file.sh
+           env:
+-            GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++            GH_TOKEN: ${{ steps.app-token.outputs.token }}
+             BASE_BRANCH: ${{ matrix.branch }}
+             PR_REVIEWER: barredterra # change to your GitHub username if you copied this file
+diff --git a/.github/workflows/initiate_release.yml b/.github/workflows/initiate_release.yml
+index 78b3cabe8a..23ae21ae44 100644
+--- a/.github/workflows/initiate_release.yml
++++ b/.github/workflows/initiate_release.yml
+@@ -22,6 +22,13 @@ jobs:
+         version: ["15", "16"]
+ 
+     steps:
++      - name: Get Frappe Release Bot token
++        id: app-token
++        uses: actions/create-github-app-token@v3
++        with:
++          client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++          private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++          permission-pull-requests: write
+       - uses: octokit/request-action@v2.x
+         with:
+           route: POST /repos/{owner}/{repo}/pulls
+@@ -33,4 +40,4 @@ jobs:
+           base: version-${{ matrix.version }}
+           head: version-${{ matrix.version }}-hotfix
+         env:
+-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+diff --git a/.github/workflows/labeller.yml b/.github/workflows/labeller.yml
+deleted file mode 100644
+index 47b67857d6..0000000000
+--- a/.github/workflows/labeller.yml
++++ /dev/null
+@@ -1,16 +0,0 @@
+-name: "Pull Request Labeler"
+-on:
+-  pull_request_target:
+-    types: [opened, reopened]
+-
+-permissions:
+-  issues: write
+-  pull-requests: write
+-
+-jobs:
+-  triage:
+-    runs-on: ubuntu-latest
+-    steps:
+-    - uses: actions/labeler@v3
+-      with:
+-        repo-token: "${{ secrets.GITHUB_TOKEN }}"
+diff --git a/.github/workflows/label-base-on-title.yml b/.github/workflows/labels.yml
+similarity index 81%
+rename from .github/workflows/label-base-on-title.yml
+rename to .github/workflows/labels.yml
+index 4e811edf99..5ea767f544 100644
+--- a/.github/workflows/label-base-on-title.yml
++++ b/.github/workflows/labels.yml
+@@ -1,16 +1,22 @@
+-name: "Auto-label PRs based on title"
++name: Label PRs
+ 
+ on:
+   pull_request_target:
+     types: [opened, reopened]
+ 
++permissions:
++  contents: read
++  issues: write
++  pull-requests: write
++
+ jobs:
+-  add-label-if-prefix-matches:
+-    permissions:
+-      contents: read
+-      pull-requests: write
++  label:
+     runs-on: ubuntu-latest
+     steps:
++      - uses: actions/labeler@v3
++        with:
++          repo-token: "${{ secrets.GITHUB_TOKEN }}"
++
+       - name: Check PR title and add label if it matches prefixes
+         uses: actions/github-script@v7
+         continue-on-error: true
+@@ -18,7 +24,7 @@ jobs:
+           script: |
+             const title = context.payload.pull_request.title.toLowerCase();
+             const prefixes = ['chore', 'ci', 'style', 'test', 'refactor'];
+-            
++
+             // Check if the PR title starts with any of the prefixes
+             if (prefixes.some(prefix => title.startsWith(prefix))) {
+               await github.rest.issues.addLabels({
+diff --git a/.github/workflows/linters.yml b/.github/workflows/linters.yml
+deleted file mode 100644
+index c5ec8f5900..0000000000
+--- a/.github/workflows/linters.yml
++++ /dev/null
+@@ -1,61 +0,0 @@
+-name: Linters
+-
+-on:
+-  pull_request: { }
+-
+-permissions:
+-  contents: read
+-
+-jobs:
+-
+-  linters:
+-    name: linters
+-    runs-on: ubuntu-latest
+-    steps:
+-      - uses: actions/checkout@v6
+-
+-      - name: Set up Python 3.14
+-        uses: actions/setup-python@v6
+-        with:
+-          python-version: '3.14'
+-          cache: pip
+-
+-      - name: Install and Run Pre-commit
+-        uses: pre-commit/action@v3.0.1
+-
+-  js-unit-tests:
+-    name: js unit tests
+-    runs-on: ubuntu-latest
+-    steps:
+-      - uses: actions/checkout@v6
+-
+-      - uses: actions/setup-node@v4
+-        with:
+-          node-version: 24
+-
+-      - name: Run JS unit tests
+-        run: yarn test:js
+-
+-  semgrep:
+-    name: semgrep
+-    runs-on: ubuntu-latest
+-    steps:
+-      - uses: actions/checkout@v6
+-
+-      - name: Set up Python 3.14
+-        uses: actions/setup-python@v6
+-        with:
+-          python-version: '3.14'
+-          cache: pip
+-
+-      - name: Download Semgrep rules
+-        run: git clone --depth 1 https://github.com/frappe/semgrep-rules.git frappe-semgrep-rules
+-
+-      - name: Download semgrep
+-        run: pip install semgrep
+-
+-      - name: Run Semgrep rules
+-        run: semgrep ci --config ./frappe-semgrep-rules/rules --config r/python.lang.correctness
+-
+-      - name: Semgrep for Test Correctness
+-        run: semgrep ci --include=**/test_*.py --config ./semgrep/test-correctness.yml
+diff --git a/.github/workflows/notify-support-on-release.yml b/.github/workflows/notify-support-on-release.yml
+deleted file mode 100644
+index a42a56dec7..0000000000
+--- a/.github/workflows/notify-support-on-release.yml
++++ /dev/null
+@@ -1,45 +0,0 @@
+-name: Notify Support on PR release
+-
+-on:
+-  issue_comment:
+-    types: [created]
+-
+-permissions: {}
+-
+-jobs:
+-  notify-support:
+-    if: >-
+-      github.event.issue.pull_request
+-      && github.event.comment.user.id == 28699486
+-      && contains(github.event.comment.body, 'This PR is included in version')
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 2
+-
+-    steps:
+-      - name: Notify support.frappe.io
+-        env:
+-          COMMENT_ID: ${{ github.event.comment.id }}
+-          PR_NUMBER: ${{ github.event.issue.number }}
+-          REPOSITORY: ${{ github.repository }}
+-          SUPPORT_FRAPPE_AUTH: ${{ secrets.SUPPORT_FRAPPE_AUTH }}
+-        run: |
+-          payload="$(
+-            jq -n \
+-              --arg repository "$REPOSITORY" \
+-              --argjson pr_number "$PR_NUMBER" \
+-              --argjson comment_id "$COMMENT_ID" \
+-              '{
+-                repository: $repository,
+-                pr_number: $pr_number,
+-                comment_id: $comment_id
+-              }'
+-          )"
+-
+-          curl --fail-with-body \
+-            --retry 3 \
+-            --retry-all-errors \
+-            --request POST \
+-            --header "Authorization: $SUPPORT_FRAPPE_AUTH" \
+-            --header "Content-Type: application/json" \
+-            --data "$payload" \
+-            "https://support.frappe.io/api/method/notify_pr_release"
+diff --git a/.github/workflows/patch.yml b/.github/workflows/patch.yml
+index cf76071150..26e87c42fc 100644
+--- a/.github/workflows/patch.yml
++++ b/.github/workflows/patch.yml
+@@ -3,18 +3,12 @@ name: Patch
+ on:
+   pull_request:
+     paths-ignore:
+-      - '**.js'
+-      - '**.css'
+-      - '**.md'
+-      - '**.html'
+-      - '**.csv'
+-      - 'crowdin.yml'
+-      - '.coderabbit.yml'
+-      - '.mergify.yml'
++      - '**/locale/main.pot'
+   workflow_dispatch:
+ 
+ permissions:
+   contents: read
++  packages: read
+ 
+ concurrency:
+   group: patch-develop-${{ github.event_name }}-${{ github.event.number || github.event_name == 'workflow_dispatch' && github.run_id || '' }}
+@@ -22,19 +16,33 @@ concurrency:
+ 
+ jobs:
+   test:
+-    runs-on: ubuntu-latest
++    if: >-
++      (github.event_name != 'pull_request'
++      || (github.event.pull_request.user.login == 'mergify[bot]' && startsWith(github.head_ref, 'mergify/merge-queue/'))
++      || (startsWith(github.base_ref, 'version-') && !endsWith(github.base_ref, '-hotfix')))
++    runs-on: erpnext-arc-patch
+     timeout-minutes: 60
+ 
+     name: Patch Test
+ 
+-    services:
+-      mysql:
+-        image: mariadb:11.8
+-        env:
+-          MARIADB_ROOT_PASSWORD: 'root'
+-        ports:
+-          - 3306:3306
+-        options: --health-cmd="mariadb-admin ping" --health-interval=5s --health-timeout=2s --health-retries=3
++    container:
++      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24-mariadb11.8
++      credentials:
++        username: ${{ secrets.GHCR_USERNAME || github.actor }}
++        password: ${{ secrets.GHCR_TOKEN || github.token }}
++
++    defaults:
++      run:
++        shell: bash
++
++    env:
++      ERPNEXT_CI_USER: ci
++      CI_DB_DATADIR: /home/ci/db-ram/data
++      PIP_CACHE_DIR: /home/ci/.cache/pip
++      npm_config_cache: /home/ci/.cache/npm
++      YARN_CACHE_FOLDER: /home/ci/.cache/yarn
++      UV_CACHE_DIR: /home/ci/.cache/uv
++      UV_LINK_MODE: copy
+ 
+     steps:
+       - name: Clone
+@@ -48,90 +56,52 @@ jobs:
+               exit 1
+           fi
+ 
+-      - name: Setup Python
+-        uses: actions/setup-python@v6
+-        with:
+-          python-version: |
+-            3.11
+-            3.13
+-            3.14
+-
+-      - name: Setup Node
+-        uses: actions/setup-node@v6
+-        with:
+-          node-version: 24
+-          check-latest: true
+-
+       - name: Add to Hosts
+         run: echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
+ 
++      - name: Start DB
++        run: bash ${GITHUB_WORKSPACE}/.github/helper/start-db.sh
++        env:
++          SKIP_SYSTEM_SETUP: "1"
++
+       # The v14 baseline backup is a fixed published file — cache it instead of re-downloading
+       # it from the GitHub release every run.
+       - name: Cache erpnext v14 backup
+         id: cache-v14
+         uses: actions/cache@v4
+         with:
+-          path: ~/erpnext-v14.sql.gz
++          path: /tmp/erpnext-v14.sql.gz
+           key: erpnext-v14-sql-gz
+ 
+       - name: Download erpnext v14 backup
+         if: steps.cache-v14.outputs.cache-hit != 'true'
+         run: |
+           curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
+-            -o ~/erpnext-v14.sql.gz \
++            -o /tmp/erpnext-v14.sql.gz \
+             https://github.com/frappe/erpnext/releases/download/v14-baseline/erpnext-v14.sql.gz
+ 
+-      - name: Cache pip
+-        uses: actions/cache@v4
+-        with:
+-          path: ~/.cache/pip
+-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml') }}
+-          restore-keys: |
+-            ${{ runner.os }}-pip-
+-            ${{ runner.os }}-
+-
+-      - name: Cache node modules
+-        uses: actions/cache@v4
+-        env:
+-          cache-name: cache-node-modules
+-        with:
+-          path: ~/.npm
+-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/package-lock.json') }}
+-          restore-keys: |
+-            ${{ runner.os }}-build-${{ env.cache-name }}-
+-            ${{ runner.os }}-build-
+-            ${{ runner.os }}-
+-
+-      - name: Get yarn cache directory path
+-        id: yarn-cache-dir-path
+-        run: echo "dir=$(yarn cache dir)" >> $GITHUB_OUTPUT
+-
+-      - uses: actions/cache@v4
+-        id: yarn-cache
+-        with:
+-          path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
+-          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
+-          restore-keys: |
+-            ${{ runner.os }}-yarn-
+-
+       - name: Install
+-        run: |
+-          pip install frappe-bench
+-          bash ${GITHUB_WORKSPACE}/.github/helper/install.sh
++        run: bash ${GITHUB_WORKSPACE}/.github/helper/install.sh
+         env:
+           DB: mariadb
+-          TYPE: server
++          TYPE: patch
++          DB_HOST: 127.0.0.1
++          DB_USER_HOST: '%'
++          SKIP_SYSTEM_SETUP: "1"
++          SKIP_WKHTMLTOX_SETUP: 1
++          CI_SKIP_ERPNEXT_ASSETS: 1
+           # Anonymous git to github.com gets throttled to a 401; authenticate the clones.
+           CI_GITHUB_TOKEN: ${{ github.token }}
+ 
+       - name: Run Patch Tests
+         run: |
++          su -m "$ERPNEXT_CI_USER" -s /bin/bash <<'EOF'
++          set -eo pipefail
+           cd ~/frappe-bench/
+-          bench remove-app payments --force
+           jq 'del(.install_apps)' ~/frappe-bench/sites/test_site/site_config.json > tmp.json
+           mv tmp.json ~/frappe-bench/sites/test_site/site_config.json
+ 
+-          bench --site test_site --force restore ~/erpnext-v14.sql.gz
++          bench --site test_site --force restore /tmp/erpnext-v14.sql.gz
+ 
+           git -C "apps/frappe" remote set-url upstream https://github.com/frappe/frappe.git
+           git -C "apps/erpnext" remote set-url upstream https://github.com/frappe/erpnext.git
+@@ -146,6 +116,33 @@ jobs:
+             honcho start -f ~/frappe-bench/Procfile $procs &>> ~/frappe-bench/bench_start.log &
+           }
+ 
++          # Zombies are skipped: the honcho from install.sh is orphaned, and nothing reaps it.
++          function is_bench_running() {
++            ps -eo stat=,comm= \
++              | awk '$1 !~ /^Z/ && ($2 == "honcho" || $2 == "redis-server") {found = 1} END {exit !found}'
++          }
++
++          # Redis can take a few seconds to save and release its port after honcho is killed.
++          # Starting the bench before that fails with "Address already in use".
++          function stop_bench() {
++            pgrep honcho | xargs kill
++            for _ in {1..60}; do
++              is_bench_running || return 0
++              sleep 1
++            done
++            echo "Bench did not stop within 60s"
++            return 1
++          }
++
++          function retry() {
++            for attempt in 1 2 3; do
++              "$@" && return
++              echo "Attempt $attempt failed: $*"
++              sleep 15
++            done
++            return 1
++          }
++
+           function update_to_version() {
+             version=$1
+ 
+@@ -153,24 +150,24 @@ jobs:
+             echo "Updating to v$version"
+ 
+             # Fetch and checkout branches
+-            git -C "apps/frappe" fetch --depth 1 upstream $branch_name:$branch_name
+-            git -C "apps/erpnext" fetch --depth 1 upstream $branch_name:$branch_name
++            retry git -C "apps/frappe" fetch --depth 1 upstream $branch_name:$branch_name
++            retry git -C "apps/erpnext" fetch --depth 1 upstream $branch_name:$branch_name
+             git -C "apps/frappe" checkout -q -f $branch_name
+             git -C "apps/erpnext" checkout -q -f $branch_name
+ 
+             # Resetup env and install apps
+-            pgrep honcho | xargs kill
+-            sleep 10
++            stop_bench
+             rm -rf ~/frappe-bench/env
+-            bench -v setup env --python python$2
++            bench -v setup env --python "$2"
+             bench pip install -e ./apps/erpnext
+             start_bench_without_workers
+ 
+             bench --site test_site migrate
+           }
+ 
+-          update_to_version 15 3.13
+-          update_to_version 16 3.14
++          uv python install 3.13
++          update_to_version 15 "$(uv python find 3.13)"
++          update_to_version 16 python3.14
+ 
+           echo "Updating to latest version"
+           fallback_to_develop=0
+@@ -196,17 +193,18 @@ jobs:
+           elif [ "$ls_remote_status" -ne 0 ]; then
+             exit "$ls_remote_status"
+           fi
+-          git -C "apps/frappe" fetch --depth 1 upstream "$frappe_ref"
++          retry git -C "apps/frappe" fetch --depth 1 upstream "$frappe_ref"
+           git -C "apps/frappe" checkout -q -f FETCH_HEAD
+           git -C "apps/erpnext" checkout -q -f "$GITHUB_SHA"
+ 
+-          pgrep honcho | xargs kill
++          stop_bench
+           rm -rf ~/frappe-bench/env
+-          bench -v setup env
++          bench -v setup env --python python3.14
+           bench pip install -e ./apps/erpnext
+           start_bench_without_workers
+ 
+           bench --site test_site migrate
++          EOF
+ 
+       - name: Show bench output
+         if: ${{ always() }}
+diff --git a/.github/workflows/patch_faux.yml b/.github/workflows/patch_faux.yml
+deleted file mode 100644
+index c816055125..0000000000
+--- a/.github/workflows/patch_faux.yml
++++ /dev/null
+@@ -1,28 +0,0 @@
+-# Tests are skipped for these files but github doesn't allow "passing" hence this is required.
+-
+-name: Skipped Patch Test
+-
+-on:
+-  pull_request:
+-    paths:
+-      - "**.js"
+-      - "**.css"
+-      - "**.md"
+-      - "**.html"
+-      - "**.csv"
+-      - 'crowdin.yml'
+-      - '.coderabbit.yml'
+-      - '.mergify.yml'
+-
+-permissions:
+-  contents: read
+-
+-jobs:
+-  test:
+-    runs-on: ubuntu-latest
+-
+-    name: Patch Test
+-
+-    steps:
+-      - name: Pass skipped tests unconditionally
+-        run: "echo Skipped"
+diff --git a/.github/workflows/post-review.yml b/.github/workflows/post-review.yml
+new file mode 100644
+index 0000000000..d6ff19cf89
+--- /dev/null
++++ b/.github/workflows/post-review.yml
+@@ -0,0 +1,139 @@
++name: Post Review
++
++on:
++  workflow_dispatch:
++    inputs:
++      pr:
++        description: Pull request number
++        required: true
++        type: number
++      review:
++        description: base64 of a review JSON ({event, body, comments, replies, discussion, resolve, dismiss}); event must be COMMENT or REQUEST_CHANGES; replies are [{in_reply_to, body}] posted into existing threads where the PR author or a maintainer asked since the bot's last comment there, in the bot's own threads or where they mention @frappe-pr-bot; discussion is [body] posted as conversation comments; resolve is [thread node id] and only the bot's own unresolved threads on this PR are closed; dismiss is {reviews, message}, allowed only with COMMENT; reviews are [review id] and only the bot's own open change requests on this PR are dismissed
++        required: false
++        type: string
++        default: ""
++      react_comment:
++        description: Issue comment id to react to as frappe-pr-bot
++        required: false
++        type: string
++        default: ""
++      react_content:
++        description: Reaction to add, one of eyes, +1, confused
++        required: false
++        type: string
++        default: eyes
++      review_id:
++        description: Existing review id to update; only its body is replaced
++        required: false
++        type: string
++        default: ""
++      post_key:
++        description: Hash of the review input; runs with the same key wait for each other, so the same post never goes out twice
++        required: false
++        type: string
++        default: ""
++
++permissions: {}
++
++concurrency:
++  group: post-review-${{ inputs.pr }}-${{ inputs.post_key || github.run_id }}
++  cancel-in-progress: false
++
++jobs:
++  post:
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    steps:
++      - name: Post or update review as frappe-pr-bot
++        env:
++          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++          PR: ${{ inputs.pr }}
++          REVIEW_B64: ${{ inputs.review }}
++          REVIEW_ID: ${{ inputs.review_id }}
++          REACT_COMMENT: ${{ inputs.react_comment }}
++          REACT_CONTENT: ${{ inputs.react_content }}
++        run: |
++          if [ -n "$REACT_COMMENT" ]; then
++            [[ "$REACT_COMMENT" =~ ^[0-9]+$ ]] || { echo "react_comment must be a comment id" >&2; exit 1; }
++            case "$REACT_CONTENT" in eyes|+1|confused) ;; *) echo "react_content must be eyes, +1 or confused" >&2; exit 1 ;; esac
++            gh api -X POST "repos/${{ github.repository }}/issues/comments/$REACT_COMMENT/reactions" -f content="$REACT_CONTENT" --jq '.content'
++            if [ "$REACT_CONTENT" != "eyes" ]; then
++              gh api --paginate "repos/${{ github.repository }}/issues/comments/$REACT_COMMENT/reactions" --jq '.[] | select(.user.login == "frappe-pr-bot" and .content == "eyes") | .id' | while read -r id; do
++                gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$REACT_COMMENT/reactions/$id"
++              done
++            fi
++          fi
++          [ -n "$REVIEW_B64" ] || exit 0
++          printf '%s' "$REVIEW_B64" | base64 -d > review.json
++          jq -e '(.event == "COMMENT" or .event == "REQUEST_CHANGES") and (.body | type == "string") and (.comments | type == "array") and ((.replies // []) | type == "array") and ((.resolve // []) | type == "array")' review.json > /dev/null
++          jq -e '(.replies // []) | all((.in_reply_to | type == "number") and (.body | type == "string") and (.body | length > 0))' review.json > /dev/null
++          jq -e '(.resolve // []) | all(type == "string" and startswith("PRRT_"))' review.json > /dev/null
++          jq -e '((.discussion // []) | type == "array") and ((.discussion // []) | all(type == "string" and length > 0))' review.json > /dev/null
++          jq -e '.dismiss == null or (.event == "COMMENT" and (.dismiss.message | type == "string" and length > 0) and (.dismiss.reviews | type == "array" and all(type == "number")))' review.json > /dev/null
++          if [ -n "$REVIEW_ID" ]; then
++            jq -e '.event == "COMMENT"' review.json > /dev/null || { echo "an update replaces only the body; the event must be COMMENT" >&2; exit 1; }
++          fi
++          if [ "$(jq -r '(.body | length) + (.comments | length)' review.json)" != "0" ]; then
++            if [ -n "$REVIEW_ID" ]; then
++              jq '{body: .body}' review.json > payload.json
++              gh api -X PUT "repos/${{ github.repository }}/pulls/$PR/reviews/$REVIEW_ID" --input payload.json --jq '.html_url'
++            else
++              jq '.comments |= map(with_entries(select(.value != null)))' review.json > payload.json
++              gh api --paginate "repos/${{ github.repository }}/pulls/$PR/reviews" --jq '.[] | select(.user.login == "frappe-pr-bot") | {id, state, body}' > posted-reviews.json
++              gh api --paginate "repos/${{ github.repository }}/pulls/$PR/comments" --jq '.[] | select(.user.login == "frappe-pr-bot") | {review: .pull_request_review_id, path, line: .original_line, body}' > posted-comments.json
++              if jq -e --slurpfile reviews posted-reviews.json --slurpfile comments posted-comments.json '. as $new | {COMMENT: "COMMENTED", REQUEST_CHANGES: "CHANGES_REQUESTED"}[$new.event] as $state | $reviews | any(. as $posted | .state == $state and .body == $new.body and ($new.comments | all(. as $c | $comments | any(.review == $posted.id and .path == $c.path and .line == $c.line and .body == $c.body))))' payload.json > /dev/null; then
++                echo "skipped the review: frappe-pr-bot already posted it" >&2
++              else
++                gh api -X POST "repos/${{ github.repository }}/pulls/$PR/reviews" --input payload.json --jq '.html_url'
++              fi
++            fi
++          fi
++          PR_AUTHOR=$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.user.login')
++          gh api --paginate "repos/${{ github.repository }}/pulls/$PR/comments" --jq '.[] | {id, thread: (.in_reply_to_id // .id), user: .user.login, type: .user.type, association: .author_association, body}' > pr-comments.json
++          jq -c --slurpfile comments pr-comments.json '(.replies // [])[] | {body, in_reply_to} | select(. as $reply | $comments | any(.user == "frappe-pr-bot" and .id != .thread and .thread == $reply.in_reply_to and .body == $reply.body) | not)' review.json | while read -r reply; do
++            printf '%s' "$reply" > reply.json
++            if jq -e --slurpfile comments pr-comments.json --arg author "$PR_AUTHOR" '
++                .in_reply_to as $id | ($comments[] | select(.id == $id) | .thread) as $thread
++                | [$comments[] | select(.thread == $thread)] as $thread_comments
++                | ($thread_comments | any(.id == $thread and .user == "frappe-pr-bot")) as $own_thread
++                | ([$thread_comments[] | select(.user == "frappe-pr-bot") | .id] | max // 0) as $last_bot_comment
++                | $thread_comments | any(.id > $last_bot_comment and .type == "User"
++                    and (.user == $author or (.association | IN("OWNER", "MEMBER", "COLLABORATOR")))
++                    and ($own_thread or (.body | ascii_downcase | contains("@frappe-pr-bot"))))' reply.json > /dev/null; then
++              gh api -X POST "repos/${{ github.repository }}/pulls/$PR/comments" --input reply.json --jq '.html_url'
++            else
++              echo "skipped the reply to $(jq -r '.in_reply_to' reply.json): not a thread on this PR with a new ask from the PR author or a maintainer" >&2
++            fi
++          done
++          gh api --paginate "repos/${{ github.repository }}/issues/$PR/comments" --jq '.[] | select(.user.login == "frappe-pr-bot") | {body}' > posted-notes.json
++          jq -c --slurpfile posted posted-notes.json '(.discussion // [])[] | {body: .} | select(. as $note | $posted | any(. == $note) | not)' review.json | while read -r note; do
++            printf '%s' "$note" > note.json
++            gh api -X POST "repos/${{ github.repository }}/issues/$PR/comments" --input note.json --jq '.html_url'
++          done
++          if [ "$(jq -r '(.resolve // []) | length' review.json)" != "0" ]; then
++            gh api graphql --paginate -F o="${GITHUB_REPOSITORY%%/*}" -F r="${GITHUB_REPOSITORY##*/}" -F n="$PR" -f query='
++              query($o:String!,$r:String!,$n:Int!,$endCursor:String){ repository(owner:$o,name:$r){ pullRequest(number:$n){
++                reviewThreads(first:100, after:$endCursor){ pageInfo{ hasNextPage endCursor }
++                  nodes{ id isResolved comments(first:1){ nodes{ author{ login } } } } } } } }' \
++              --jq '.data.repository.pullRequest.reviewThreads.nodes[]
++                    | select(.isResolved == false and .comments.nodes[0].author.login == "frappe-pr-bot") | .id' > own-threads.txt
++            jq -r '(.resolve // [])[]' review.json | while read -r thread; do
++              if grep -qxF "$thread" own-threads.txt; then
++                gh api graphql -f id="$thread" -f query='
++                  mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ isResolved } } }' --jq '"resolved \(.data.resolveReviewThread.thread.isResolved)"'
++              else
++                echo "skipped $thread: not an unresolved frappe-pr-bot thread on this PR" >&2
++              fi
++            done
++          fi
++          if jq -e '.dismiss != null' review.json > /dev/null; then
++            jq '{message: .dismiss.message}' review.json > dismissal.json
++            gh api --paginate "repos/${{ github.repository }}/pulls/$PR/reviews" --jq '.[] | select(.user.login == "frappe-pr-bot" and .state == "CHANGES_REQUESTED") | .id' > own-change-requests.txt
++            jq -r '.dismiss.reviews[]' review.json | while read -r review; do
++              if grep -qxF "$review" own-change-requests.txt; then
++                gh api -X PUT "repos/${{ github.repository }}/pulls/$PR/reviews/$review/dismissals" --input dismissal.json --jq '"dismissed \(.id)"'
++              else
++                echo "skipped $review: not an open frappe-pr-bot change request on this PR" >&2
++              fi
++            done
++          fi
+diff --git a/.github/workflows/pr-checks.yml b/.github/workflows/pr-checks.yml
+new file mode 100644
+index 0000000000..93f2495ab0
+--- /dev/null
++++ b/.github/workflows/pr-checks.yml
+@@ -0,0 +1,74 @@
++name: PR Checks
++
++on:
++  pull_request: {}
++
++permissions:
++  contents: read
++  packages: read
++
++concurrency:
++  group: pr-checks-erpnext-${{ github.event.number }}
++  cancel-in-progress: true
++
++env:
++  GIT_CONFIG_COUNT: 1
++  GIT_CONFIG_KEY_0: safe.directory
++  GIT_CONFIG_VALUE_0: '*'
++
++jobs:
++  linters:
++    name: linters
++    if: ${{ !(github.event.pull_request.user.login == 'mergify[bot]' && startsWith(github.head_ref, 'mergify/merge-queue/')) }}
++    runs-on: erpnext-arc-light
++    container:
++      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24-mariadb11.8
++      credentials:
++        username: ${{ secrets.GHCR_USERNAME || github.actor }}
++        password: ${{ secrets.GHCR_TOKEN || github.token }}
++    steps:
++      - uses: actions/checkout@v6
++        with:
++          fetch-depth: 200
++          filter: blob:none
++
++      - name: Install and Run Pre-commit
++        uses: pre-commit/action@v3.0.1
++
++      - name: Check commit titles
++        if: ${{ !cancelled() }}
++        run: |
++          npm install @commitlint/cli @commitlint/config-conventional
++          npx commitlint --verbose --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }}
++
++  advisory:
++    name: advisory checks
++    if: ${{ !(github.event.pull_request.user.login == 'mergify[bot]' && startsWith(github.head_ref, 'mergify/merge-queue/')) }}
++    runs-on: erpnext-arc-light
++    container:
++      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24-mariadb11.8
++      credentials:
++        username: ${{ secrets.GHCR_USERNAME || github.actor }}
++        password: ${{ secrets.GHCR_TOKEN || github.token }}
++    steps:
++      - uses: actions/checkout@v6
++
++      - name: Run JS unit tests
++        if: ${{ !cancelled() }}
++        run: yarn test:js
++
++      - name: Download Semgrep rules
++        if: ${{ !cancelled() }}
++        run: git clone --depth 1 https://github.com/frappe/semgrep-rules.git frappe-semgrep-rules
++
++      - name: Run Semgrep rules
++        if: ${{ !cancelled() }}
++        run: uvx semgrep ci --config ./frappe-semgrep-rules/rules --config r/python.lang.correctness
++
++      - name: Semgrep for Test Correctness
++        if: ${{ !cancelled() }}
++        run: uvx semgrep ci --include=**/test_*.py --config ./semgrep/test-correctness.yml
++
++      - name: Run pip-audit
++        if: ${{ !cancelled() }}
++        run: uvx pip-audit --desc on .
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 740d7489ed..a41623a8ab 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -24,12 +24,21 @@ jobs:
+       - name: Setup dependencies
+         run: |
+           npm install @semantic-release/git @semantic-release/exec --no-save
++      - name: Get Frappe Release Bot token
++        id: app-token
++        uses: actions/create-github-app-token@v3
++        with:
++          client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++          private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++          permission-contents: write
++          permission-issues: write
++          permission-pull-requests: write
+       - name: Create Release
+         env:
+-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+-          GIT_AUTHOR_NAME: "Frappe PR Bot"
+-          GIT_AUTHOR_EMAIL: "developers@frappe.io"
+-          GIT_COMMITTER_NAME: "Frappe PR Bot"
+-          GIT_COMMITTER_EMAIL: "developers@frappe.io"
++          GH_TOKEN: ${{ steps.app-token.outputs.token }}
++          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
++          GIT_AUTHOR_NAME: "frappe-release-bot[bot]"
++          GIT_AUTHOR_EMAIL: "346168705+frappe-release-bot[bot]@users.noreply.github.com"
++          GIT_COMMITTER_NAME: "frappe-release-bot[bot]"
++          GIT_COMMITTER_EMAIL: "346168705+frappe-release-bot[bot]@users.noreply.github.com"
+         run: npx semantic-release
+diff --git a/.github/workflows/release_notes.yml b/.github/workflows/release_notes.yml
+index 90621be132..d86eb37c83 100644
+--- a/.github/workflows/release_notes.yml
++++ b/.github/workflows/release_notes.yml
+@@ -27,7 +27,15 @@ jobs:
+     runs-on: ubuntu-latest
+ 
+     steps:
++    - name: Get Frappe Release Bot token
++      id: app-token
++      uses: actions/create-github-app-token@v3
++      with:
++        client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++        private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++        permission-contents: write
+     - name: Update notes
++      shell: bash
+       run: |
+         NEW_NOTES=$(gh api --method POST -H "Accept: application/vnd.github+json"  /repos/frappe/erpnext/releases/generate-notes  -f tag_name=$RELEASE_TAG \
+           | jq -r '.body' \
+@@ -38,5 +46,5 @@ jobs:
+         gh api --method PATCH -H "Accept: application/vnd.github+json" /repos/frappe/erpnext/releases/$RELEASE_ID -f body="$NEW_NOTES"
+ 
+       env:
+-        GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+         RELEASE_TAG: ${{ github.event.inputs.tag_name || github.event.release.tag_name }}
+diff --git a/.github/workflows/review-translation-changes.yaml b/.github/workflows/review-translation-changes.yaml
+index ec4611dac0..2ad4c33bea 100644
+--- a/.github/workflows/review-translation-changes.yaml
++++ b/.github/workflows/review-translation-changes.yaml
+@@ -4,6 +4,8 @@ description: "Posts review comments with relevant translation changes that are h
+ on:
+   pull_request_target:
+     types: [opened, reopened, synchronize, ready_for_review]
++    branches-ignore:
++      - "version-[0-9][0-9]"
+     paths:
+       - "**/*.po"
+       - "**/*.pot"
+@@ -22,6 +24,6 @@ jobs:
+       pull-requests: write
+ 
+     steps:
+-      - uses: alyf-de/po-review-action@57fff275f4a0518a2ca55869ec6776fa3813b3d5 # v1.2.0
++      - uses: alyf-de/po-review-action@f40006d8450de7fd5b538e38603185bbee744117 # v1.3.0
+         with:
+           hidden-po-files: eo.po
+diff --git a/.github/workflows/run-hotfix-translation-sync.yml b/.github/workflows/run-hotfix-translation-sync.yml
+index 8d0d13fca4..e49156698b 100644
+--- a/.github/workflows/run-hotfix-translation-sync.yml
++++ b/.github/workflows/run-hotfix-translation-sync.yml
+@@ -44,9 +44,18 @@ jobs:
+         with:
+           node-version: 24
+ 
++      - name: Get Frappe Release Bot token
++        id: app-token
++        uses: actions/create-github-app-token@v3
++        with:
++          client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++          private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++          permission-contents: write
++          permission-pull-requests: write
++
+       - name: Run sync script
+         run: |
+           bash "${GITHUB_WORKSPACE}/.github/helper/sync_hotfix_translations.sh"
+         env:
+-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+           PR_REVIEWER: diptanilsaha
+diff --git a/.github/workflows/semantic-commits.yml b/.github/workflows/semantic-commits.yml
+deleted file mode 100644
+index f021b77eef..0000000000
+--- a/.github/workflows/semantic-commits.yml
++++ /dev/null
+@@ -1,30 +0,0 @@
+-name: Semantic Commits
+-
+-on:
+-  pull_request: {}
+-
+-permissions:
+-  contents: read
+-
+-concurrency:
+-  group: commitcheck-erpnext-${{ github.event.number }}
+-  cancel-in-progress: true
+-
+-jobs:
+-  commitlint:
+-    name: Check Commit Titles
+-    runs-on: ubuntu-latest
+-    steps:
+-      - uses: actions/checkout@v6
+-        with:
+-          fetch-depth: 200
+-
+-      - uses: actions/setup-node@v6
+-        with:
+-          node-version: 18
+-          check-latest: true
+-
+-      - name: Check commit titles
+-        run: |
+-          npm install @commitlint/cli @commitlint/config-conventional
+-          npx commitlint --verbose --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }}
+diff --git a/.github/workflows/server-tests-mariadb-faux.yml b/.github/workflows/server-tests-mariadb-faux.yml
+deleted file mode 100644
+index bc67060463..0000000000
+--- a/.github/workflows/server-tests-mariadb-faux.yml
++++ /dev/null
+@@ -1,32 +0,0 @@
+-# Tests are skipped for these files but github doesn't allow "passing" hence this is required.
+-
+-name: Skipped Tests
+-
+-on:
+-  pull_request:
+-    paths:
+-      - "**.js"
+-      - "**.css"
+-      - "**.svg"
+-      - "**.md"
+-      - "**.html"
+-      - 'crowdin.yml'
+-      - '.coderabbit.yml'
+-      - '.mergify.yml'
+-      - '**.po'
+-
+-permissions:
+-  contents: read
+-
+-jobs:
+-  test:
+-    runs-on: ubuntu-latest
+-    strategy:
+-      matrix:
+-        container: [1, 2, 3, 4]
+-
+-    name: Python Unit Tests
+-
+-    steps:
+-      - name: Pass skipped tests unconditionally
+-        run: "echo Skipped"
+diff --git a/.github/workflows/server-tests-mariadb.yml b/.github/workflows/server-tests-mariadb.yml
+index 36ec44563b..67c770955d 100644
+--- a/.github/workflows/server-tests-mariadb.yml
++++ b/.github/workflows/server-tests-mariadb.yml
+@@ -5,18 +5,7 @@ on:
+     types: [frappe-framework-change]
+   pull_request:
+     paths-ignore:
+-      - '**.js'
+-      - '**.css'
+-      - '**.svg'
+-      - '**.md'
+-      - '**.html'
+-      - 'crowdin.yml'
+-      - '.coderabbit.yml'
+-      - '.mergify.yml'
+-      - '**.po'
+-  schedule:
+-    # Run everday at midnight UTC / 5:30 IST
+-    - cron: "0 0 * * *"
++      - '**/locale/main.pot'
+   workflow_dispatch:
+     inputs:
+       user:
+@@ -51,6 +40,7 @@ env:
+   npm_config_cache: /home/ci/.cache/npm
+   YARN_CACHE_FOLDER: /home/ci/.cache/yarn
+   UV_CACHE_DIR: /home/ci/.cache/uv
++  UV_LINK_MODE: copy
+ 
+ jobs:
+   # Build the bench (clone + pip + yarn + assets) and reinstall test_site ONCE, on a free
+@@ -58,13 +48,21 @@ jobs:
+   # The expensive, non-parallelisable work happens here exactly once instead of on every shard.
+   setup:
+     name: Build & reinstall (setup)
++    if: >-
++      (github.event_name != 'pull_request'
++      || (github.event.pull_request.user.login == 'mergify[bot]' && startsWith(github.head_ref, 'mergify/merge-queue/'))
++      || (startsWith(github.base_ref, 'version-') && !endsWith(github.base_ref, '-hotfix')))
++    outputs:
++      bench_sha256: ${{ steps.stage.outputs.sha256 }}
+     # Dedicated scale set (fat cpu request) so the build+reinstall runs at full speed, uncontended
+     # by the many thin test shards. Same CI image + /home/ci path + 127.0.0.1 DB as the shards,
+     # so the packaged bench (and its venv) transplants cleanly.
+     runs-on: erpnext-arc-setup
+     timeout-minutes: 40
++    env:
++      CI_DB_DATADIR: /home/ci/db-ram/data
+     container:
+-      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24
++      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24-mariadb11.8
+       credentials:
+         username: ${{ secrets.GHCR_USERNAME || github.actor }}
+         password: ${{ secrets.GHCR_TOKEN || github.token }}
+@@ -93,7 +91,6 @@ jobs:
+         run: bash ${GITHUB_WORKSPACE}/.github/helper/start-db.sh
+         env:
+           SKIP_SYSTEM_SETUP: "1"
+-          CI_DB_DATADIR: /home/ci/db-data
+ 
+       - name: Install
+         run: bash ${GITHUB_WORKSPACE}/.github/helper/install.sh
+@@ -121,11 +118,11 @@ jobs:
+       - name: Stop DB and stage datadir
+         run: |
+           mariadb-admin -h 127.0.0.1 -P 3306 -u root -proot shutdown || true
+-          for _ in $(seq 1 30); do [ -f /home/ci/db-data/mysqld.pid ] || break; sleep 1; done
++          for _ in $(seq 1 30); do [ -f "${CI_DB_DATADIR}/mysqld.pid" ] || break; sleep 1; done
+           # Don't bake a dirty datadir — fail if mariadbd didn't finish stopping, rather than ship
+           # an inconsistent datadir the shards would have to crash-recover.
+-          [ -f /home/ci/db-data/mysqld.pid ] && { echo "mariadbd did not shut down cleanly"; exit 1; }
+-          mv /home/ci/db-data /home/ci/frappe-bench/mariadb-data
++          [ -f "${CI_DB_DATADIR}/mysqld.pid" ] && { echo "mariadbd did not shut down cleanly"; exit 1; }
++          mv "${CI_DB_DATADIR}" /home/ci/frappe-bench/mariadb-data
+ 
+       # Package the whole bench (apps, venv, node_modules, sites, the DB dump, and hydrate.sh)
+       # into one artifact for the test shards to consume.
+@@ -134,16 +131,19 @@ jobs:
+       # the shards just untar it locally. NOTE: this assumes one node — a shard on a different
+       # node could not read this path (then you'd need GitHub artifacts or an NFS/RWX volume).
+       - name: Stage bench on node (hostPath)
++        id: stage
+         run: |
+           cp "${GITHUB_WORKSPACE}/.github/helper/hydrate.sh" /home/ci/frappe-bench/hydrate.sh
+           cp "${GITHUB_WORKSPACE}/.github/helper/start-db.sh" /home/ci/frappe-bench/start-db.sh
+           mkdir -p /opt/ci-bench-staging
+-          # self-clean: drop bench tars from runs older than 2h
+-          find /opt/ci-bench-staging -maxdepth 1 -name '*.tar.gz' -mmin +120 -delete 2>/dev/null || true
++          # self-clean: drop bench tars from runs older than 24h
++          find /opt/ci-bench-staging -maxdepth 1 -name '*.tar.*' -mmin +1440 -delete 2>/dev/null || true
+           # Exclude .git/node_modules; the mariadb-data datadir IS included (the pre-loaded DB).
+-          tar czpf "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.gz" -C /home/ci \
+-            --exclude='.git' --exclude='node_modules' frappe-bench
+-          ls -lh "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.gz"
++          sha256=$(tar -I 'zstd -T0' -cpf - -C /home/ci \
++            --exclude='.git' --exclude='node_modules' frappe-bench \
++            | tee "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.zst" | sha256sum | cut -d' ' -f1)
++          ls -lh "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.zst"
++          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+ 
+   # Fan-out: each shard downloads the bench, untars it, starts MariaDB on the baked datadir, and
+   # runs its slice of the suite. No clone, no build, no reinstall, no DB dump restore on the shards.
+@@ -153,7 +153,7 @@ jobs:
+     runs-on: erpnext-arc
+     timeout-minutes: 60
+     container:
+-      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24
++      image: ghcr.io/frappe/erpnext-ci-mariadb:py3.14-node24-mariadb11.8
+       credentials:
+         username: ${{ secrets.GHCR_USERNAME || github.actor }}
+         password: ${{ secrets.GHCR_TOKEN || github.token }}
+@@ -174,8 +174,17 @@ jobs:
+       # GitHub download. -p preserves the ci (uid 1001) ownership so bench runs as ci cleanly.
+       - name: Untar bench from node (hostPath)
+         run: |
+-          tar xzpf "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.gz" -C /home/ci
++          if [ ! -f "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.zst" ]; then
++            echo "::error::Bench from the setup job has expired. Re-run all jobs, not only the failed ones."
++            exit 1
++          fi
++          cp "/opt/ci-bench-staging/${GITHUB_RUN_ID}.tar.zst" /tmp/bench.tar.zst
++          echo "${BENCH_SHA256}  /tmp/bench.tar.zst" | sha256sum --check --strict -
++          tar -I zstd -xpf /tmp/bench.tar.zst -C /home/ci
++          rm /tmp/bench.tar.zst
+           ls -ld /home/ci/frappe-bench
++        env:
++          BENCH_SHA256: ${{ needs.setup.outputs.bench_sha256 }}
+ 
+       - name: Hydrate (start DB on baked datadir + bench start)
+         run: bash /home/ci/frappe-bench/hydrate.sh
+diff --git a/.github/workflows/server-tests-postgres.yml b/.github/workflows/server-tests-postgres.yml
+index b59a9b129e..e637ba2c74 100644
+--- a/.github/workflows/server-tests-postgres.yml
++++ b/.github/workflows/server-tests-postgres.yml
+@@ -14,10 +14,11 @@ on:
+       - 'crowdin.yml'
+       - '.coderabbit.yml'
+       - '.mergify.yml'
++      - '**/locale/main.pot'
+   workflow_dispatch:
+ 
+ concurrency:
+-  group: server-postgres-develop-${{ github.event_name }}-${{ github.event.number || github.event_name == 'workflow_dispatch' && github.run_id || '' }}
++  group: server-postgres-develop-${{ github.event_name }}-${{ github.event.number || github.event_name == 'workflow_dispatch' && github.run_id || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'postgres' && format('-{0}', github.run_id) || '' }}
+   cancel-in-progress: true
+ 
+ permissions:
+@@ -26,7 +27,7 @@ permissions:
+ # Postgres CI stays on GitHub-hosted (free, full-speed VM per shard) but follows the same fan-out
+ # we built for MariaDB: build the bench + reinstall ONCE in the setup job, bake the PostgreSQL
+ # PGDATA into the artifact, and have 4 test shards start Postgres on that datadir — no per-shard
+-# clone/build/reinstall/restore. Python is pinned so the venv transplants between VMs.
++# clone/build/reinstall/restore. Shards reuse the setup job's exact Python so the venv transplants.
+ env:
+   TZ: 'Asia/Kolkata'
+   NODE_ENV: "production"
+@@ -38,13 +39,19 @@ jobs:
+     runs-on: ubuntu-latest
+     # Runs on the daily schedule (and workflow_dispatch). On PRs it runs ONLY when the PR carries
+     # the 'postgres' label — the test job needs setup, so it's skipped too when this is.
+-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'postgres')
++    if: >-
++      (github.event.action != 'labeled' || github.event.label.name == 'postgres')
++      && (github.event_name != 'pull_request'
++      || contains(github.event.pull_request.labels.*.name, 'postgres'))
+     timeout-minutes: 40
++    outputs:
++      python-version: ${{ steps.setup-python.outputs.python-version }}
+     steps:
+       - name: Clone
+         uses: actions/checkout@v6
+ 
+       - name: Setup Python
++        id: setup-python
+         uses: actions/setup-python@v6
+         with:
+           python-version: ${{ env.PYTHON_VERSION }}
+@@ -156,7 +163,7 @@ jobs:
+       - name: Setup Python
+         uses: actions/setup-python@v6
+         with:
+-          python-version: ${{ env.PYTHON_VERSION }}
++          python-version: ${{ needs.setup.outputs.python-version }}
+ 
+       - name: Add to Hosts
+         run: echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
+diff --git a/.github/workflows/sync-hotfix-translations.yml b/.github/workflows/sync-hotfix-translations.yml
+index 8fcd07e0ab..49f7480dca 100644
+--- a/.github/workflows/sync-hotfix-translations.yml
++++ b/.github/workflows/sync-hotfix-translations.yml
+@@ -16,7 +16,7 @@ on:
+     - cron: "0 10 * * 1"
+   workflow_dispatch:
+ 
+-# The runner dispatch uses RELEASE_TOKEN (a PAT), not the default GITHUB_TOKEN,
++# The runner dispatch uses the Frappe Release Bot app token, not the default GITHUB_TOKEN,
+ # so no GITHUB_TOKEN permissions are required.
+ permissions: {}
+ 
+@@ -31,10 +31,17 @@ jobs:
+       fail-fast: false
+ 
+     steps:
++      - name: Get Frappe Release Bot token
++        id: app-token
++        uses: actions/create-github-app-token@v3
++        with:
++          client-id: ${{ vars.FRAPPE_BOT_CLIENT_ID }}
++          private-key: ${{ secrets.FRAPPE_BOT_PRIVATE_KEY }}
++          permission-actions: write
+       - name: Dispatch runner on ${{ matrix.hotfix_branch }}
+         run: |
+           gh workflow run run-hotfix-translation-sync.yml \
+             --repo "${{ github.repository }}" \
+             --ref "${{ matrix.hotfix_branch }}"
+         env:
+-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
++          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+diff --git a/.github/workflows/upstream-sync.yml b/.github/workflows/upstream-sync.yml
+deleted file mode 100644
+index 61971301f3..0000000000
+--- a/.github/workflows/upstream-sync.yml
++++ /dev/null
+@@ -1,125 +0,0 @@
+-name: Upstream sync proposal
+-on:
+-  schedule:
+-    - cron: "17 2 * * *"
+-  workflow_dispatch:
+-permissions:
+-  contents: write
+-  pull-requests: write
+-concurrency:
+-  group: upstream-sync
+-  cancel-in-progress: false
+-jobs:
+-  sync:
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 15
+-    env:
+-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+-      UPSTREAM_REPO: frappe/erpnext
+-      UPSTREAM_BRANCH: develop
+-      SYNC_BRANCH: sync/upstream-develop
+-      GH_TOKEN: ${{ github.token }}
+-      GH_REPO: ${{ github.repository }}
+-    steps:
+-      - name: Check out repository history
+-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+-        with:
+-          ref: ${{ github.event.repository.default_branch }}
+-          fetch-depth: 0
+-      - name: Fetch upstream and prepare review branch
+-        id: prepare
+-        shell: bash
+-        run: |
+-          set -euo pipefail
+-          git config user.name "github-actions[bot]"
+-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+-          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+-          git fetch --no-tags upstream "refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
+-          git fetch --no-tags origin "refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/default"
+-          base_ref="refs/remotes/origin/default"
+-          upstream_ref="refs/remotes/upstream/${UPSTREAM_BRANCH}"
+-
+-          if git merge-base --is-ancestor "$upstream_ref" "$base_ref"; then
+-            {
+-              echo "changed=false"
+-            } >> "$GITHUB_OUTPUT"
+-            echo "Latest upstream commit is already contained in the default branch."
+-            exit 0
+-          fi
+-          if ! git merge-base "$base_ref" "$upstream_ref" >/dev/null 2>&1; then
+-            echo "::error title=Unrelated Git history::Origin and upstream have no merge base; refusing to merge."
+-            echo "No common merge base; stopped without changing the sync branch." >> "$GITHUB_STEP_SUMMARY"
+-            exit 1
+-          fi
+-
+-          if git ls-remote --exit-code --heads origin "${SYNC_BRANCH}" >/dev/null 2>&1; then
+-            git fetch --no-tags origin "refs/heads/${SYNC_BRANCH}:refs/remotes/origin/sync"
+-            sync_ref="refs/remotes/origin/sync"
+-            if git merge-base --is-ancestor "$sync_ref" "$base_ref"; then
+-              git switch --create sync-work "$base_ref"
+-            else
+-              git switch --create sync-work "$sync_ref"
+-              if ! git merge-base --is-ancestor "$base_ref" HEAD; then
+-                if ! git merge --no-edit --no-ff "$base_ref"; then
+-                  conflicts="$(git diff --name-only --diff-filter=U || true)"
+-                  echo "::error title=Conflict with default branch::Paths: ${conflicts:-unknown}"
+-                  printf 'Conflict with default branch. Paths: %s\\n' "${conflicts:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+-                  git merge --abort || true
+-                  exit 1
+-                fi
+-              fi
+-            fi
+-          else
+-            git switch --create sync-work "$base_ref"
+-          fi
+-          if ! git merge-base --is-ancestor "$upstream_ref" HEAD; then
+-            if ! git merge --no-edit --no-ff "$upstream_ref"; then
+-              conflicts="$(git diff --name-only --diff-filter=U || true)"
+-              echo "::error title=Upstream merge conflict::Paths: ${conflicts:-unknown}"
+-              printf 'Conflict with upstream. Paths: %s\\n' "${conflicts:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+-              git merge --abort || true
+-              exit 1
+-            fi
+-          fi
+-          base_sha="$(git rev-parse "$base_ref")"
+-          upstream_sha="$(git rev-parse "$upstream_ref")"
+-          ahead="$(git rev-list --count "${base_ref}..HEAD")"
+-          if [[ "$ahead" -eq 0 ]]; then
+-            echo "changed=false" >> "$GITHUB_OUTPUT"
+-            echo "No upstream changes to propose."
+-            exit 0
+-          fi
+-          {
+-            echo "changed=true"
+-            echo "base_sha=$base_sha"
+-            echo "upstream_sha=$upstream_sha"
+-          } >> "$GITHUB_OUTPUT"
+-      - name: Push review branch
+-        if: steps.prepare.outputs.changed == 'true'
+-        shell: bash
+-        run: |
+-          set -euo pipefail
+-          git push origin "HEAD:refs/heads/${SYNC_BRANCH}"
+-      - name: Create or update review pull request
+-        if: steps.prepare.outputs.changed == 'true'
+-        shell: bash
+-        env:
+-          BASE_SHA: ${{ steps.prepare.outputs.base_sha }}
+-          UPSTREAM_SHA: ${{ steps.prepare.outputs.upstream_sha }}
+-        run: |
+-          set -euo pipefail
+-          body_file="$(mktemp)"
+-          cat > "$body_file" <<EOF
+-          Upstream: https://github.com/${UPSTREAM_REPO}/tree/${UPSTREAM_BRANCH}
+-          Upstream commit: ${UPSTREAM_SHA}
+-          Target default branch: ${DEFAULT_BRANCH}
+-          Base commit: ${BASE_SHA}
+-          Manual review is required. Conflicts stop the workflow. No tests, builds, migrations, deployments, or automatic merges run.
+-          EOF
+-          pr_number="$(gh pr list --repo "$GH_REPO" --state open --head "${GITHUB_REPOSITORY_OWNER}:${SYNC_BRANCH}" --json number --jq '.[0].number // empty')"
+-          if [[ -z "$pr_number" ]]; then
+-            gh pr create --repo "$GH_REPO" --draft --base "$DEFAULT_BRANCH" --head "$SYNC_BRANCH" --title "chore(upstream): sync ${UPSTREAM_REPO} ${UPSTREAM_BRANCH}" --body-file "$body_file"
+-          else
+-            gh pr edit "$pr_number" --repo "$GH_REPO" --base "$DEFAULT_BRANCH" --title "chore(upstream): sync ${UPSTREAM_REPO} ${UPSTREAM_BRANCH}" --body-file "$body_file"
+-          fi
+-          rm -f "$body_file"
+diff --git a/.github/workflows/vouch-check-pr.yml b/.github/workflows/vouch-check-pr.yml
+new file mode 100644
+index 0000000000..efe1bdc413
+--- /dev/null
++++ b/.github/workflows/vouch-check-pr.yml
+@@ -0,0 +1,31 @@
++name: Check PR
++
++on:
++  pull_request_target:
++    types: [opened, reopened]
++  issue_comment:
++    types: [created]
++
++permissions:
++  contents: read
++  pull-requests: write
++
++jobs:
++  check:
++    runs-on: ubuntu-latest
++    if: >-
++      github.event_name == 'pull_request_target' ||
++      (github.event_name == 'issue_comment' &&
++       github.event.issue.pull_request &&
++       contains(github.event.comment.body, '/recheck'))
++    steps:
++      # The action reads the template from the workspace, not from the GitHub API.
++      - uses: actions/checkout@v7
++
++      - uses: mitchellh/vouch/action/check-pr@d66fa29a64600490892131ad87597c30c91fcac4 # v1.5.0
++        with:
++          pr-number: ${{ github.event.pull_request.number || github.event.issue.number }}
++          auto-close: true
++          template-file: .github/vouch-pr-unvouched.md
++        env:
++          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
