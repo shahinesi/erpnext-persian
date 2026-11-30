@@ -209,7 +209,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.container }}
-          path: "${HOME}/frappe-bench"/sites/coverage.xml
+          path: /github/home/frappe-bench/sites/coverage.xml
 
   coverage:
     name: Coverage Wrap Up
