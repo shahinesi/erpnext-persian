@@ -121,17 +121,17 @@ jobs:
           # Don't bake a dirty datadir — fail if mariadbd didn't finish stopping, rather than ship
           # an inconsistent datadir the shards would have to crash-recover.
           [ -f /home/ci/db-data/mysqld.pid ] && { echo "mariadbd did not shut down cleanly"; exit 1; }
-          mv /home/ci/db-data /home/ci/frappe-bench/mariadb-data
+          mv /home/ci/db-data ${HOME}/frappe-bench/mariadb-data
 
       # Package the bench and preloaded MariaDB datadir once, then transfer the compressed
       # archive through a short-lived workflow artifact. The tar preserves file ownership and
       # modes across GitHub-hosted jobs; each shard unpacks into the same CI image and path.
       - name: Package bench for test shards
         run: |
-          cp "${GITHUB_WORKSPACE}/.github/helper/hydrate.sh" /home/ci/frappe-bench/hydrate.sh
-          cp "${GITHUB_WORKSPACE}/.github/helper/start-db.sh" /home/ci/frappe-bench/start-db.sh
+          cp "${GITHUB_WORKSPACE}/.github/helper/hydrate.sh" ${HOME}/frappe-bench/hydrate.sh
+          cp "${GITHUB_WORKSPACE}/.github/helper/start-db.sh" ${HOME}/frappe-bench/start-db.sh
           archive="${GITHUB_WORKSPACE}/frappe-bench-${GITHUB_RUN_ID}.tar.gz"
-          tar czpf "$archive" -C /home/ci \
+          tar czpf "$archive" -C "${HOME}" \
             --exclude='.git' --exclude='node_modules' frappe-bench
           ls -lh "$archive"
 
@@ -177,11 +177,11 @@ jobs:
       # -p restores the ci (uid 1001) ownership stored in the tar so bench runs as ci cleanly.
       - name: Unpack bench for this shard
         run: |
-          tar xzpf "${GITHUB_WORKSPACE}/.ci-bench-staging/frappe-bench-${GITHUB_RUN_ID}.tar.gz" -C /home/ci
-          ls -ld /home/ci/frappe-bench
+          tar xzpf "${GITHUB_WORKSPACE}/.ci-bench-staging/frappe-bench-${GITHUB_RUN_ID}.tar.gz" -C "${HOME}"
+          ls -ld ${HOME}/frappe-bench
 
       - name: Hydrate (start DB on baked datadir + bench start)
-        run: bash /home/ci/frappe-bench/hydrate.sh
+        run: bash ${HOME}/frappe-bench/hydrate.sh
         env:
           DB_HOST: 127.0.0.1
           SKIP_SYSTEM_SETUP: "1"
@@ -209,7 +209,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.container }}
-          path: /home/ci/frappe-bench/sites/coverage.xml
+          path: ${HOME}/frappe-bench/sites/coverage.xml
 
   coverage:
     name: Coverage Wrap Up
