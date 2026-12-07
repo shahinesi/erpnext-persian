@@ -32,9 +32,9 @@ function extractFunction(sourcePath, name, context) {
 
 function extractMethod(sourcePath, name, context) {
   const source = fs.readFileSync(sourcePath, "utf8");
-  const start = source.indexOf(`${name}() {`);
+	const start = source.search(new RegExp(`\\b${name}\\s*\\([^)]*\\)\\s*\\{`));
   assert.notEqual(start, -1, `Missing ${name} in ${sourcePath}`);
-  const open = source.indexOf("{", start);
+	const open = source.indexOf("{", start);
   let depth = 0;
   for (let index = open; index < source.length; index++) {
     if (source[index] === "{") depth++;
@@ -176,6 +176,97 @@ describe("ERPNext customer overview period date display", () => {
       "moment:2026-03-21:D MMM – moment:2026-03-31:D MMM YYYY"
     );
   });
+});
+
+describe("ERPNext customer overview monthly sales chart labels", () => {
+	function context(language) {
+		const calls = [];
+		function moment(value) {
+			const date = new Date(
+				value instanceof Date ? value : `${String(value).slice(0, 10)}T00:00:00`
+			);
+			const result = {
+				startOf(unit) {
+					if (unit === "month") date.setDate(1);
+					return result;
+				},
+				clone() {
+					return moment(date);
+				},
+				add(amount, unit) {
+					if (unit === "months") date.setMonth(date.getMonth() + amount);
+					return result;
+				},
+				endOf(unit) {
+					if (unit === "month") date.setMonth(date.getMonth() + 1, 0);
+					return result;
+				},
+				isValid() {
+					return !Number.isNaN(date.getTime());
+				},
+				toDate() {
+					return new Date(date);
+				},
+			};
+			return result;
+		}
+		return {
+			calls,
+			context: {
+				frappe: {
+					boot: { lang: language },
+					datetime: {
+						format_persian_calendar(date, format) {
+							const value = [
+								date.getFullYear(),
+								String(date.getMonth() + 1).padStart(2, "0"),
+								String(date.getDate()).padStart(2, "0"),
+							].join("-");
+							calls.push([value, format]);
+							return `shared:${value}`;
+						},
+					},
+				},
+				moment,
+			},
+		};
+	}
+
+	const trend = {
+		points: [
+			{ label: "Mar", value: 10 },
+			{ label: "Apr", value: 20 },
+			{ label: "May", value: 30 },
+		],
+	};
+	const receiver = {
+		sales: {
+			data: {
+				period_range: { from_date: "2026-03-21", to_date: "2026-05-05" },
+			},
+		},
+	};
+
+	it("shows the Jalali date span for each Gregorian API month bucket", () => {
+		const { calls, context: sandbox } = context("fa-IR");
+		const labels = extractMethod(CUSTOMER_OVERVIEW, "trend_labels", sandbox);
+
+		assert.deepEqual(plain(labels.call(receiver, trend)), [
+			"shared:2026-03-21 – shared:2026-03-31",
+			"shared:2026-04-01 – shared:2026-04-30",
+			"shared:2026-05-01 – shared:2026-05-05",
+		]);
+		assert.equal(calls.length, 6);
+		assert.ok(calls.every(([, format]) => format === "D MMM"));
+	});
+
+	it("keeps the original English month labels", () => {
+		const { calls, context: sandbox } = context("en-US");
+		const labels = extractMethod(CUSTOMER_OVERVIEW, "trend_labels", sandbox);
+
+		assert.deepEqual(plain(labels.call(receiver, trend)), ["Mar", "Apr", "May"]);
+		assert.deepEqual(calls, []);
+	});
 });
 
 describe("ERPNext POS recent transaction relative time", () => {

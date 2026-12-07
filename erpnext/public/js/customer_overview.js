@@ -397,7 +397,7 @@ erpnext.CustomerOverview = class CustomerOverview {
 		const t = this.sales.data && this.sales.data.trend;
 		const data = t &&
 			t.points.some((p) => flt(p.value)) && {
-				labels: t.points.map((p) => p.label),
+				labels: this.trend_labels(t),
 				datasets: [{ name: __("Net Sales"), values: t.points.map((p) => flt(p.value)) }],
 			};
 
@@ -448,11 +448,42 @@ erpnext.CustomerOverview = class CustomerOverview {
 		return chart;
 	}
 
+	trend_labels(trend) {
+		if (!(frappe.boot?.lang || "").toLowerCase().startsWith("fa")) {
+			return trend.points.map((point) => point.label);
+		}
+
+		const range = this.sales?.data?.period_range;
+		if (!range?.from_date || !range?.to_date) return trend.points.map((point) => point.label);
+
+		const first_month = moment(range.from_date).startOf("month");
+		const period_start = moment(range.from_date);
+		const period_end = moment(range.to_date);
+		if (!first_month.isValid() || !period_start.isValid() || !period_end.isValid()) {
+			return trend.points.map((point) => point.label);
+		}
+
+		return trend.points.map((point, index) => {
+			const month_start = first_month.clone().add(index, "months");
+			const start = index === 0 ? period_start : month_start;
+			const end =
+				index === trend.points.length - 1 ? period_end : month_start.clone().endOf("month");
+			const format = (date) =>
+				frappe.datetime.format_persian_calendar(date.toDate(), "D MMM");
+			return `${format(start)} – ${format(end)}`;
+		});
+	}
+
 	trend_notes(t) {
 		if (!this.$trend_notes) return;
 		const notes = [];
 		if (t.average) notes.push(__("Avg {0}", [this.money0(t.average)]));
-		if (t.has_mtd) notes.push(__("{0} is month to date", [t.points[t.points.length - 1].label]));
+		if (t.has_mtd) {
+			const last_index = t.points.length - 1;
+			const last_label =
+				this.trend_target?.labels?.[last_index] || t.points[last_index]?.label;
+			notes.push(__("{0} is month to date", [last_label]));
+		}
 		this.$trend_notes.text(notes.join(" · ")).toggle(!!notes.length);
 	}
 
