@@ -5,7 +5,7 @@ frappe.ready(async () => {
 async function initialise_select_date() {
 	navigate_to_page(1);
 	await get_global_variables();
-	setup_date_picker();
+	await setup_date_picker();
 	setup_timezone_selector();
 	hide_next_button();
 }
@@ -38,12 +38,34 @@ function setup_timezone_selector() {
 	});
 }
 
-function setup_date_picker() {
-	let date_picker = document.getElementById("appointment-date");
-	let today = new Date();
-	date_picker.min = today.toISOString().substr(0, 10);
-	today.setDate(today.getDate() + window.appointment_settings.advance_booking_days);
-	date_picker.max = today.toISOString().substr(0, 10);
+async function setup_date_picker() {
+	if (window.appointment_date_control) return;
+	await frappe.require("controls.bundle.js");
+
+	const today = frappe.datetime.nowdate();
+	const last_bookable_date = frappe.datetime.add_days(
+		today,
+		window.appointment_settings.advance_booking_days
+	).slice(0, 10);
+	window.appointment_date_control = frappe.ui.form.make_control({
+		df: {
+			fieldname: "appointment_date",
+			fieldtype: "Date",
+			label: __("Date"),
+			min_date: today,
+			max_date: last_bookable_date,
+			change: on_date_or_timezone_select,
+		},
+		parent: $("#appointment-date-control"),
+		render_input: true,
+	});
+	window.appointment_date_control.$input.attr({
+		id: "appointment-date",
+		name: "appointment-date",
+	});
+	window.appointment_date_control.$wrapper
+		.find("label")
+		.attr("for", "appointment-date");
 }
 
 function hide_next_button() {
@@ -59,16 +81,16 @@ function show_next_button() {
 }
 
 function on_date_or_timezone_select() {
-	let date_picker = document.getElementById("appointment-date");
+	const selected_date = window.appointment_date_control?.get_value();
 	let timezone = document.getElementById("appointment-timezone");
-	if (date_picker.value === "") {
+	if (!selected_date) {
 		clear_time_slots();
 		hide_next_button();
 		frappe.throw(__("Please select a date"));
 	}
-	window.selected_date = date_picker.value;
+	window.selected_date = selected_date;
 	window.selected_timezone = timezone.value;
-	update_time_slots(date_picker.value, timezone.value);
+	update_time_slots(selected_date, timezone.value);
 	let lead_text = document.getElementById("lead-text");
 	lead_text.innerHTML = __("Select Time");
 }
