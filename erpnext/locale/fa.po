@@ -1385,7 +1385,7 @@ msgstr "دسته‌بندی حساب"
 #. Category'
 #: erpnext/accounts/doctype/account_category/account_category.json
 msgid "Account Category Name"
-msgstr "نام دسته‌بندی حساب"
+msgstr "نام دسته حساب"
 
 #. Name of a DocType
 #: erpnext/accounts/doctype/account_closing_balance/account_closing_balance.json
@@ -9312,7 +9312,7 @@ msgstr "بودجه را نمی‌توان به حساب گروهی {0} اختص�
 
 #: erpnext/accounts/doctype/budget/budget.py:165
 msgid "Budget cannot be assigned against {0}, as its Root Type is not of Income or Expense"
-msgstr "بودجه را نمی‌توان برای {0} اختصاص داد، زیرا نوع اصلی حساب آن درآمد یا هزینه نیست."
+msgstr "بودجه را نمی‌توان برای {0} اختصاص داد، زیرا نوع ریشهٔ آن درآمد یا هزینه نیست."
 
 #. Label of a Sidebar Item
 #: erpnext/accounts/sidebar/accounts/accounts.json
@@ -32364,7 +32364,7 @@ msgstr "ادغام شد"
 
 #: erpnext/accounts/doctype/account/account.py:644
 msgid "Merging is only possible if following properties are same in both records. Is Group, Root Type, Company and Account Currency"
-msgstr "ادغام فقط زمانی ممکن است که ویژگی‌های زیر در هر دو رکورد یکسان باشند: گروه، نوع اصلی حساب، شرکت و ارز حساب."
+msgstr "ادغام فقط زمانی ممکن است که ویژگی‌های زیر در هر دو رکورد یکسان باشند: گروه، نوع ریشه، شرکت و ارز حساب."
 
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:16
 msgid "Merging {0} of {1}"
@@ -39821,7 +39821,7 @@ msgstr "لطفا تاریخ مرجع را وارد کنید"
 
 #: erpnext/accounts/doctype/chart_of_accounts_importer/chart_of_accounts_importer.py:422
 msgid "Please enter Root Type for account- {0}"
-msgstr "لطفاً نوع اصلی حساب را برای حساب {0} وارد کنید."
+msgstr "لطفاً نوع ریشه را برای حساب {0} وارد کنید."
 
 #: erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py:845
 msgid "Please enter Serial No"
@@ -40507,7 +40507,7 @@ msgstr "لطفاً ابتدا انبار مرجوعی را تنظیم کنید."
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:24
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:35
 msgid "Please set Root Type"
-msgstr "لطفاً نوع اصلی حساب را مشخص کنید."
+msgstr "لطفاً نوع ریشه را مشخص کنید."
 
 #: erpnext/regional/italy/utils.py:273
 msgid "Please set Tax ID for the customer '{0}'"
@@ -48150,15 +48150,15 @@ msgstr "شرکت ریشه"
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.json
 #: erpnext/accounts/report/account_balance/account_balance.js:22
 msgid "Root Type"
-msgstr "نوع اصلی حساب"
+msgstr "نوع ریشه"
 
 #: erpnext/accounts/doctype/chart_of_accounts_importer/chart_of_accounts_importer.py:426
 msgid "Root Type for {0} must be one of the Asset, Liability, Income, Expense and Equity"
-msgstr "نوع اصلی حساب برای {0} باید یکی از این موارد باشد: دارایی، بدهی، درآمد، هزینه یا حقوق صاحبان سهام."
+msgstr "نوع ریشه برای {0} باید یکی از این موارد باشد: دارایی، بدهی، درآمد، هزینه یا حقوق صاحبان سهام."
 
 #: erpnext/accounts/doctype/account/account.py:490
 msgid "Root Type is mandatory"
-msgstr "تعیین نوع اصلی حساب الزامی است."
+msgstr "تعیین نوع ریشه الزامی است."
 
 #: erpnext/accounts/doctype/account/account.py:250
 msgid "Root cannot be edited."
@@ -53575,7 +53575,7 @@ msgstr "سرمایه‌گذاری‌های کوتاه‌مدت"
 #: erpnext/accounts/doctype/account/chart_of_accounts/verified/standard_chart_of_accounts.py:181
 #: erpnext/accounts/doctype/account/chart_of_accounts/verified/standard_chart_of_accounts_with_account_number.py:306
 msgid "Short-term Provisions"
-msgstr "پیش‌بینی‌های کوتاه‌مدت"
+msgstr "ذخایر کوتاه‌مدت"
 
 #: erpnext/stock/report/stock_projected_qty/stock_projected_qty.py:227
 msgid "Shortage Qty"
@@ -54720,7 +54720,7 @@ msgstr "حساب دارایی موجودی"
 #: erpnext/accounts/doctype/account/chart_of_accounts/verified/standard_chart_of_accounts.py:36
 #: erpnext/accounts/doctype/account/chart_of_accounts/verified/standard_chart_of_accounts_with_account_number.py:59
 msgid "Stock Assets"
-msgstr "دارایی‌های موجودی"
+msgstr "دارایی‌های موجودی کالا"
 
 #: erpnext/stock/doctype/pick_list/pick_list.js:128
 #: erpnext/stock/doctype/pick_list/pick_list.js:362
@@ -71139,3 +71139,73 @@ msgstr "تاریخ و زمان {0} {1} معتبر نیست."
 
 msgid "{0} {1} is not linked to Supplier {2}"
 msgstr "{0} {1} به تأمین‌کنندهٔ {2} پیوند ندارد."
+
+#. Account Category Name values displayed in the Account Category list.
+msgid "Cash and Cash Equivalents"
+msgstr "وجه نقد و معادل وجه نقد"
+
+msgid "Current Tax Liabilities"
+msgstr "بدهی‌های مالیاتی جاری"
+
+msgid "Finance Costs"
+msgstr "هزینه‌های تأمین مالی"
+
+msgid "Intangible Assets"
+msgstr "دارایی‌های نامشهود"
+
+msgid "Investment Income"
+msgstr "درآمد سرمایه‌گذاری"
+
+msgid "Long-term Borrowings"
+msgstr "وام‌های بلندمدت"
+
+msgid "Long-term Investments"
+msgstr "سرمایه‌گذاری‌های بلندمدت"
+
+msgid "Operating Expenses"
+msgstr "هزینه‌های عملیاتی"
+
+msgid "Other Current Assets"
+msgstr "سایر دارایی‌های جاری"
+
+msgid "Other Current Liabilities"
+msgstr "سایر بدهی‌های جاری"
+
+msgid "Other Direct Costs"
+msgstr "سایر هزینه‌های مستقیم"
+
+msgid "Other Non-current Assets"
+msgstr "سایر دارایی‌های غیرجاری"
+
+msgid "Other Non-current Liabilities"
+msgstr "سایر بدهی‌های غیرجاری"
+
+msgid "Other Operating Income"
+msgstr "سایر درآمدهای عملیاتی"
+
+msgid "Other Payables"
+msgstr "سایر حساب‌های پرداختنی"
+
+msgid "Other Receivables"
+msgstr "سایر حساب‌های دریافتنی"
+
+msgid "Reserves and Surplus"
+msgstr "اندوخته‌ها و مازاد"
+
+msgid "Revenue from Operations"
+msgstr "درآمدهای عملیاتی"
+
+msgid "Share Capital"
+msgstr "سرمایه سهامی"
+
+msgid "Tangible Assets"
+msgstr "دارایی‌های مشهود"
+
+msgid "Short-term Borrowings"
+msgstr "وام‌های کوتاه‌مدت"
+
+msgid "Trade Payables"
+msgstr "حساب‌های پرداختنی تجاری"
+
+msgid "Trade Receivables"
+msgstr "حساب‌های دریافتنی تجاری"
