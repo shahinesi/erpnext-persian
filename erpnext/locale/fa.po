@@ -70508,7 +70508,7 @@ msgid "Template"
 msgstr "الگو"
 
 msgid "Template Name"
-msgstr "نام الگو"
+msgstr "نام قالب"
 
 msgid "Template Options"
 msgstr "گزینه‌های الگو"
@@ -71209,3 +71209,22 @@ msgstr "حساب‌های پرداختنی تجاری"
 
 msgid "Trade Receivables"
 msgstr "حساب‌های دریافتنی تجاری"
+
+#. Financial Report Template names displayed in lists and links.
+msgid "Financial Ratios Analysis"
+msgstr "تحلیل نسبت‌های مالی"
+
+msgid "Standard Balance Sheet (IFRS)"
+msgstr "ترازنامهٔ استاندارد (IFRS)"
+
+msgid "Horizontal Balance Sheet (Columnar)"
+msgstr "ترازنامهٔ افقی (ستونی)"
+
+msgid "Horizontal Profit and Loss (Columnar)"
+msgstr "صورت سود و زیان افقی (ستونی)"
+
+msgid "Standard Cash Flow Statement (IFRS)"
+msgstr "صورت جریان وجوه نقد استاندارد (IFRS)"
+
+msgid "Standard Profit and Loss (IFRS)"
+msgstr "صورت سود و زیان استاندارد (IFRS)"
