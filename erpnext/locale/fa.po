@@ -1385,7 +1385,7 @@ msgstr "دسته‌بندی حساب"
 #. Category'
 #: erpnext/accounts/doctype/account_category/account_category.json
 msgid "Account Category Name"
-msgstr "نام دسته حساب"
+msgstr "نام دسته‌بندی حساب"
 
 #. Name of a DocType
 #: erpnext/accounts/doctype/account_closing_balance/account_closing_balance.json
@@ -9312,7 +9312,7 @@ msgstr "بودجه را نمی‌توان به حساب گروهی {0} اختص�
 
 #: erpnext/accounts/doctype/budget/budget.py:165
 msgid "Budget cannot be assigned against {0}, as its Root Type is not of Income or Expense"
-msgstr "بودجه را نمی‌توان در برابر {0} اختصاص داد، زیرا نوع ریشه آن درآمد یا هزینه نیست"
+msgstr "بودجه را نمی‌توان برای {0} اختصاص داد، زیرا نوع اصلی حساب آن درآمد یا هزینه نیست."
 
 #. Label of a Sidebar Item
 #: erpnext/accounts/sidebar/accounts/accounts.json
@@ -30407,7 +30407,7 @@ msgstr "بدهی ها"
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.json
 #: erpnext/accounts/report/account_balance/account_balance.js:26
 msgid "Liability"
-msgstr "مسئولیت"
+msgstr "بدهی"
 
 #. Label of the license_details (Section Break) field in DocType 'Driver'
 #: erpnext/setup/doctype/driver/driver.json
@@ -32364,7 +32364,7 @@ msgstr "ادغام شد"
 
 #: erpnext/accounts/doctype/account/account.py:644
 msgid "Merging is only possible if following properties are same in both records. Is Group, Root Type, Company and Account Currency"
-msgstr "ادغام تنها در صورتی امکان پذیر است که ویژگی‌های زیر در هر دو رکورد یکسان باشند. گروه، نوع ریشه، شرکت و ارز حساب است"
+msgstr "ادغام فقط زمانی ممکن است که ویژگی‌های زیر در هر دو رکورد یکسان باشند: گروه، نوع اصلی حساب، شرکت و ارز حساب."
 
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:16
 msgid "Merging {0} of {1}"
@@ -39821,7 +39821,7 @@ msgstr "لطفا تاریخ مرجع را وارد کنید"
 
 #: erpnext/accounts/doctype/chart_of_accounts_importer/chart_of_accounts_importer.py:422
 msgid "Please enter Root Type for account- {0}"
-msgstr "لطفاً نوع ریشه را برای حساب وارد کنید- {0}"
+msgstr "لطفاً نوع اصلی حساب را برای حساب {0} وارد کنید."
 
 #: erpnext/stock/doctype/stock_reconciliation/stock_reconciliation.py:845
 msgid "Please enter Serial No"
@@ -40507,7 +40507,7 @@ msgstr "لطفاً ابتدا انبار مرجوعی را تنظیم کنید."
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:24
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.js:35
 msgid "Please set Root Type"
-msgstr "لطفا Root Type را تنظیم کنید"
+msgstr "لطفاً نوع اصلی حساب را مشخص کنید."
 
 #: erpnext/regional/italy/utils.py:273
 msgid "Please set Tax ID for the customer '{0}'"
@@ -48150,15 +48150,15 @@ msgstr "شرکت ریشه"
 #: erpnext/accounts/doctype/ledger_merge/ledger_merge.json
 #: erpnext/accounts/report/account_balance/account_balance.js:22
 msgid "Root Type"
-msgstr "نوع ریشه"
+msgstr "نوع اصلی حساب"
 
 #: erpnext/accounts/doctype/chart_of_accounts_importer/chart_of_accounts_importer.py:426
 msgid "Root Type for {0} must be one of the Asset, Liability, Income, Expense and Equity"
-msgstr "نوع ریشه برای {0} باید یکی از دارایی، بدهی، درآمد، هزینه و حقوق صاحبان موجودی باشد."
+msgstr "نوع اصلی حساب برای {0} باید یکی از این موارد باشد: دارایی، بدهی، درآمد، هزینه یا حقوق صاحبان سهام."
 
 #: erpnext/accounts/doctype/account/account.py:490
 msgid "Root Type is mandatory"
-msgstr "نوع ریشه اجباری است"
+msgstr "تعیین نوع اصلی حساب الزامی است."
 
 #: erpnext/accounts/doctype/account/account.py:250
 msgid "Root cannot be edited."
